@@ -101,7 +101,7 @@ RUN python3 -m pip install --no-cache-dir \
 RUN python3 -m pip install --no-cache-dir \
         -f "https://data.pyg.org/whl/torch-${TORCH_VERSION}+cpu.html" \
         torch_cluster torch_scatter
-RUN python3 -m pip install --no-cache-dir "torch_geometric==2.6.1"
+RUN python3 -m pip install --no-cache-dir "torch_geometric==2.6.1" pytest
 
 WORKDIR /workspace
 

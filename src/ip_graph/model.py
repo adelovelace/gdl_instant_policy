@@ -1,36 +1,48 @@
-"""GraphDiffusion: the policy, as a drop-in replacement for the released model.
+"""GraphDiffusion: the policy.
 
-The public surface mirrors the authors' compiled class exactly, so that both can
-be driven by the same evaluation harness:
+Public surface mirrors the authors' compiled class, so both can be driven by
+one evaluation harness:
 
-    model = GraphDiffusion.load_from_checkpoint(path, device=..., strict=True,
-                                                map_location=...)
-    model.set_num_demos(2)
-    model.set_num_diffusion_steps(4)
-    model.eval()
+    model = GraphDiffusion.load_from_checkpoint(path, device=..., strict=True)
+    model.set_num_demos(2); model.set_num_diffusion_steps(4); model.eval()
     actions, grips = model.predict_actions(full_sample)
 
 `instant_policy.pyi` declares only __init__/set_num_demos/
-set_num_diffusion_steps/predict_actions; `load_from_checkpoint` and `eval` are
-used in deploy.py but absent from the stub, so the stub is incomplete and
-deploy.py is the authoritative reference.
+set_num_diffusion_steps/predict_actions; deploy.py also calls
+load_from_checkpoint and eval, so the stub is incomplete and deploy.py is
+authoritative.
 
-Internals (paper appendices): three sequential heterogeneous graph transformers
-sigma, phi, psi, 2 layers each, hidden 1024, 16 heads x 64 dim, over the local,
-context and action graphs.
+Three stages, as in the paper:
+
+  sigma  within each local graph  (scene <-> gripper)
+  phi    demonstration context    (demo grippers -> current gripper)
+  psi    action denoising         (scene/gripper -> action, action <-> action)
 """
 
-from typing import Optional
+from typing import Dict, List, Optional, Tuple
 
+import numpy as np
 import torch
 import torch.nn as nn
+from torch import Tensor
 
+from ip_graph.diffusion import FlowScheduler, apply_flow
+from ip_graph.encoders import SceneEncoder
+from ip_graph.graphs import (
+    NUM_GRIPPER_KEYPOINTS,
+    build_action_nodes,
+    edge_attr_from_positions,
+    fully_connected_edges,
+    nerf_encoding_dim,
+    radius_edges,
+)
+from ip_graph.layers import HeteroTransformerStack
 from ip_graph.types import (
     NUM_DEMOS,
     NUM_DIFFUSION_STEPS,
+    NUM_POINTS,
+    NUM_TRAJ_WAYPOINTS,
     PRED_HORIZON,
-    FullSample,
-    PredictedActions,
 )
 
 
@@ -38,14 +50,9 @@ class GraphDiffusion(nn.Module):
     """In-context imitation policy over heterogeneous graphs.
 
     Args:
-        device: where parameters live. Matches the authors' signature, which
-            takes a device string rather than relying on `.to()`.
-        hidden_dim: transformer width (paper: 1024).
-        num_heads: attention heads (paper: 16, each 64-dim).
-        num_layers: layers per transformer (paper: 2).
-        history_len: **Extension A**. 1 reproduces the paper (Markovian, a
-            single current local graph); >1 attends over a sliding window of
-            past local graphs joined by temporal edges.
+        history_len: **Extension A**. 1 reproduces the paper (Markovian: one
+            current local graph). >1 keeps a sliding window of past local
+            graphs joined by temporal edges.
     """
 
     def __init__(
@@ -54,69 +61,249 @@ class GraphDiffusion(nn.Module):
         hidden_dim: int = 1024,
         num_heads: int = 16,
         num_layers: int = 2,
+        num_scene_nodes: int = 16,
+        scene_feat_dim: int = 512,
+        num_frequencies: int = 10,
+        pred_horizon: int = PRED_HORIZON,
         history_len: int = 1,
     ) -> None:
         super().__init__()
         self.device_str = device
         self.hidden_dim = hidden_dim
-        self.num_heads = num_heads
-        self.num_layers = num_layers
+        self.num_scene_nodes = num_scene_nodes
+        self.num_frequencies = num_frequencies
+        self.pred_horizon = pred_horizon
         self.history_len = history_len
         self._num_demos = NUM_DEMOS
         self._num_diffusion_steps = NUM_DIFFUSION_STEPS
-        raise NotImplementedError("roadmap Day 2: encoders + sigma/phi/psi")
+
+        edge_dim = nerf_encoding_dim(3, num_frequencies)
+        self.encoder = SceneEncoder(num_nodes=num_scene_nodes, out_channels=scene_feat_dim)
+
+        # Node feature lifts into the transformer width.
+        self.scene_proj = nn.Linear(scene_feat_dim, hidden_dim)
+        # gripper: grip flag + a learned embedding per keypoint index
+        self.gripper_embed = nn.Embedding(NUM_GRIPPER_KEYPOINTS, hidden_dim)
+        self.grip_proj = nn.Linear(1, hidden_dim)
+        # action: keypoint identity + diffusion timestep
+        self.action_embed = nn.Embedding(NUM_GRIPPER_KEYPOINTS, hidden_dim)
+        self.time_proj = nn.Sequential(
+            nn.Linear(1, hidden_dim), nn.GELU(), nn.Linear(hidden_dim, hidden_dim)
+        )
+
+        common = dict(hidden_dim=hidden_dim, num_heads=num_heads,
+                      num_layers=num_layers, edge_dim=edge_dim)
+        self.sigma = HeteroTransformerStack(
+            node_types=["scene", "gripper"],
+            edge_types=[("scene", "to", "gripper"),
+                        ("gripper", "to", "scene"),
+                        ("gripper", "to", "gripper")],
+            **common,
+        )
+        # phi also carries the temporal edge type used by Extension A; it is
+        # simply never populated when history_len == 1.
+        self.phi = HeteroTransformerStack(
+            node_types=["scene", "gripper"],
+            edge_types=[("gripper", "ctx", "gripper"),
+                        ("scene", "ctx", "gripper"),
+                        ("gripper", "hist", "gripper")],
+            **common,
+        )
+        self.psi = HeteroTransformerStack(
+            node_types=["scene", "gripper", "action"],
+            edge_types=[("gripper", "act", "action"),
+                        ("scene", "act", "action"),
+                        ("action", "act", "action")],
+            **common,
+        )
+
+        # Per-node flow eps in R^7: 3 translation, 3 rotation, 1 gripper.
+        self.flow_head = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim), nn.GELU(), nn.Linear(hidden_dim, 7)
+        )
+        self.scheduler = FlowScheduler()
+        self.to(torch.device(device))
 
     # --- authors' public API -------------------------------------------------
 
     @classmethod
-    def load_from_checkpoint(
-        cls,
-        checkpoint_path: str,
-        device: str = "cpu",
-        strict: bool = True,
-        map_location: Optional[str] = None,
-        **kwargs,
-    ) -> "GraphDiffusion":
-        """Restore from a checkpoint.
-
-        Ours saves a plain `state_dict` (see configs/README.md); the authors'
-        `model.pt` is a pickled object, so loading theirs executes their code.
-        """
-        raise NotImplementedError
+    def load_from_checkpoint(cls, checkpoint_path: str, device: str = "cpu",
+                             strict: bool = True, map_location: Optional[str] = None,
+                             **kwargs) -> "GraphDiffusion":
+        """Restore from a plain state_dict (see configs/README.md for why)."""
+        payload = torch.load(checkpoint_path, map_location=map_location or device)
+        state = payload.get("state_dict", payload) if isinstance(payload, dict) else payload
+        config = payload.get("config", {}) if isinstance(payload, dict) else {}
+        config.update(kwargs)
+        model = cls(device=device, **config)
+        model.load_state_dict(state, strict=strict)
+        return model
 
     def set_num_demos(self, num_demos: int) -> None:
-        """Number of in-context demonstrations (paper: N=2)."""
         self._num_demos = num_demos
 
     def set_num_diffusion_steps(self, num_diffusion_steps: int) -> None:
-        """DDIM steps at inference (deploy.py uses 4)."""
         self._num_diffusion_steps = num_diffusion_steps
 
+    # --- graph assembly ------------------------------------------------------
+
+    def _encode_local(self, pcd: Tensor, grip: float) -> Dict[str, Tensor]:
+        """One local graph's node features and positions."""
+        feats, pos, _ = self.encoder(pcd)
+        dev = pcd.device
+        kp_idx = torch.arange(NUM_GRIPPER_KEYPOINTS, device=dev)
+        from ip_graph.graphs import GRIPPER_KEYPOINTS
+
+        g_pos = GRIPPER_KEYPOINTS.to(dev)
+        g_feat = self.gripper_embed(kp_idx) + self.grip_proj(
+            torch.full((NUM_GRIPPER_KEYPOINTS, 1), float(grip), device=dev)
+        )
+        return {"scene_x": self.scene_proj(feats), "scene_pos": pos,
+                "gripper_x": g_feat, "gripper_pos": g_pos}
+
+    def _edges(self, src_pos: Tensor, dst_pos: Tensor, radius: Optional[float],
+               dense: bool = False) -> Tuple[Tensor, Tensor]:
+        if dense:
+            ei = fully_connected_edges(src_pos.shape[0], dst_pos.shape[0], src_pos.device)
+        else:
+            ei = radius_edges(src_pos, dst_pos, radius, max_num_neighbors=32)
+        return ei, edge_attr_from_positions(src_pos, dst_pos, ei, self.num_frequencies)
+
+    def denoise_step(
+        self,
+        live_pcd: Tensor,
+        live_grip: float,
+        demos: List[Dict[str, Tensor]],
+        action_pos: Tensor,
+        action_id: Tensor,
+        timestep: float,
+        history: Optional[List[Tuple[Tensor, float]]] = None,
+    ) -> Tensor:
+        """One pass of sigma -> phi -> psi. Returns per-action-node flow [n, 7]."""
+        dev = live_pcd.device
+        live = self._encode_local(live_pcd, live_grip)
+
+        # --- sigma: local structure, current observation --------------------
+        x = {"scene": live["scene_x"], "gripper": live["gripper_x"]}
+        sp, gp = live["scene_pos"], live["gripper_pos"]
+        ei, ea = {}, {}
+        for et, a, b, r in (
+            (("scene", "to", "gripper"), sp, gp, 0.25),
+            (("gripper", "to", "scene"), gp, sp, 0.25),
+            (("gripper", "to", "gripper"), gp, gp, None),
+        ):
+            ei[et], ea[et] = self._edges(a, b, r, dense=(r is None))
+        x = self.sigma(x, ei, ea)
+
+        # --- phi: demonstration context -------------------------------------
+        # Demo waypoint grippers and scene nodes are extra source nodes that
+        # send into the current graph. They are appended to the node tensors so
+        # one HeteroConv call covers both, which is what "in-context" means
+        # here: no weights change, the demos are just more nodes.
+        demo_g_x = [d["gripper_x"] for d in demos]
+        demo_g_p = [d["gripper_pos"] for d in demos]
+        demo_s_x = [d["scene_x"] for d in demos]
+        demo_s_p = [d["scene_pos"] for d in demos]
+        if history:
+            for h_pcd, h_grip in history:
+                h = self._encode_local(h_pcd, h_grip)
+                demo_g_x.append(h["gripper_x"])
+                demo_g_p.append(h["gripper_pos"])
+
+        all_g_x = torch.cat([x["gripper"]] + demo_g_x, dim=0) if demo_g_x else x["gripper"]
+        all_g_p = torch.cat([gp] + demo_g_p, dim=0) if demo_g_p else gp
+        all_s_x = torch.cat([x["scene"]] + demo_s_x, dim=0) if demo_s_x else x["scene"]
+        all_s_p = torch.cat([sp] + demo_s_p, dim=0) if demo_s_p else sp
+
+        n_cur_g = gp.shape[0]
+        ctx_ei, ctx_ea = {}, {}
+        if all_g_p.shape[0] > n_cur_g:
+            src_g = torch.arange(n_cur_g, all_g_p.shape[0], device=dev)
+            dst_g = torch.arange(n_cur_g, device=dev)
+            e = torch.stack([src_g.repeat_interleave(n_cur_g), dst_g.repeat(src_g.numel())])
+            ctx_ei[("gripper", "ctx", "gripper")] = e
+            ctx_ea[("gripper", "ctx", "gripper")] = edge_attr_from_positions(
+                all_g_p, all_g_p, e, self.num_frequencies)
+        phi_x = self.phi({"scene": all_s_x, "gripper": all_g_x}, ctx_ei, ctx_ea)
+        x = {"scene": phi_x["scene"][: sp.shape[0]], "gripper": phi_x["gripper"][:n_cur_g]}
+
+        # --- psi: action denoising ------------------------------------------
+        t_feat = self.time_proj(torch.full((action_pos.shape[0], 1), float(timestep), device=dev))
+        a_x = self.action_embed(
+            torch.arange(NUM_GRIPPER_KEYPOINTS, device=dev).repeat(
+                action_pos.shape[0] // NUM_GRIPPER_KEYPOINTS)
+        ) + t_feat
+        pei, pea = {}, {}
+        for et, a, b, r in (
+            (("gripper", "act", "action"), gp, action_pos, None),
+            (("scene", "act", "action"), sp, action_pos, 0.3),
+            (("action", "act", "action"), action_pos, action_pos, None),
+        ):
+            pei[et], pea[et] = self._edges(a, b, r, dense=(r is None))
+        out = self.psi({"scene": x["scene"], "gripper": x["gripper"], "action": a_x}, pei, pea)
+        return self.flow_head(out["action"])
+
+    # --- inference -----------------------------------------------------------
+
     @torch.no_grad()
-    def predict_actions(self, full_sample: FullSample) -> PredictedActions:
+    def predict_actions(self, full_sample: dict) -> Tuple[np.ndarray, np.ndarray]:
         """Denoise a trajectory of end-effector actions.
 
-        Args:
-            full_sample: {'demos': [CondDemo] * num_demos, 'live': LiveObs}.
-                Live point clouds are in the end-effector frame; poses are in
-                the world frame. See ip_graph.types.
-
         Returns:
-            actions: [PRED_HORIZON, 4, 4] **relative** EE transforms. The next
-                world pose is `T_w_e @ actions[j]` - returning relative
-                transforms is what makes the policy translation-equivariant.
-            grips: [PRED_HORIZON, 1] in {-1, +1}; -1 closes, +1 opens.
+            actions: [T, 4, 4] **relative** EE transforms; next world pose is
+                ``T_w_e @ actions[j]``.
+            grips: [T, 1] in {-1, +1}; -1 close, +1 open.
         """
-        raise NotImplementedError
+        dev = torch.device(self.device_str)
+        live = full_sample["live"]
+        live_pcd = torch.as_tensor(np.asarray(live["obs"][0]), dtype=torch.float32, device=dev)
+        live_grip = float(np.asarray(live["grips"][0]).reshape(-1)[0])
+
+        demos = []
+        for demo in full_sample["demos"][: self._num_demos]:
+            for pcd, grip in zip(demo["obs"], demo["grips"]):
+                demos.append(self._encode_local(
+                    torch.as_tensor(np.asarray(pcd), dtype=torch.float32, device=dev),
+                    float(np.asarray(grip).reshape(-1)[0]),
+                ))
+
+        action_pos, action_id = build_action_nodes(self.pred_horizon, device=dev)
+        gripper_logit = torch.zeros(self.pred_horizon, device=dev)
+
+        steps = self.scheduler.timesteps(self._num_diffusion_steps, device=dev)
+        for t in steps:
+            flow = self.denoise_step(
+                live_pcd, live_grip, demos, action_pos, action_id,
+                timestep=float(t) / self.scheduler.num_train_steps,
+            )
+            # Translation and rotation components are decoupled; both act on
+            # keypoint positions, the SVD turns them back into one transform.
+            delta = flow[:, :3] + flow[:, 3:6]
+            T = apply_flow(action_pos, delta, action_id, self.pred_horizon)
+            from ip_graph.diffusion import transform_points
+
+            kp = action_pos.view(self.pred_horizon, NUM_GRIPPER_KEYPOINTS, 3)
+            action_pos = transform_points(T, kp).reshape(-1, 3)
+            gripper_logit = gripper_logit + flow[:, 6].view(
+                self.pred_horizon, NUM_GRIPPER_KEYPOINTS).mean(dim=1)
+
+        from ip_graph.graphs import GRIPPER_KEYPOINTS
+
+        canonical = GRIPPER_KEYPOINTS.to(dev).unsqueeze(0).expand(self.pred_horizon, -1, -1)
+        final = svd_to_actions(canonical, action_pos.view(self.pred_horizon, -1, 3))
+        grips = torch.sign(gripper_logit).clamp(min=-1.0).unsqueeze(-1)
+        grips[grips == 0] = 1.0
+        return final.cpu().numpy(), grips.cpu().numpy()
 
     # --- training ------------------------------------------------------------
 
-    def forward(self, batch) -> torch.Tensor:  # type: ignore[override]
-        """Training step: predict per-node flow eps in R^7 and return the loss.
+    def forward(self, batch) -> Tensor:  # type: ignore[override]
+        """Training step: predict flow, score it against the ground-truth flow."""
+        raise NotImplementedError("roadmap Day 3: training loop (train.py)")
 
-        Translation and rotation are decoupled, [grad p_t, grad p_r]; predicted
-        node flows are mapped back to a rigid transform by SVD alignment
-        (Arun et al.), which is what keeps the output a valid SE(3) action
-        rather than 7 loose numbers.
-        """
-        raise NotImplementedError
+
+def svd_to_actions(canonical: Tensor, moved: Tensor) -> Tensor:
+    """[T, K, 3] canonical and moved keypoints -> [T, 4, 4] transforms."""
+    from ip_graph.diffusion import svd_align
+
+    return svd_align(canonical, moved)
