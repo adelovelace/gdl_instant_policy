@@ -28,6 +28,11 @@ def parse_args(argv=None):
     p.add_argument("--points", type=int, default=2048, help="points per cloud")
     p.add_argument("--objects", type=int, default=8, help="objects per scene")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--demos-per-task", type=int, default=3,
+                   help="trajectories sharing one scene and goal. In-context "
+                        "learning needs several demonstrations of the SAME "
+                        "pseudo-task: N are shown to the model and one is held "
+                        "out as the query. Default 3 = 2 demos + 1 query.")
     p.add_argument("--variants", nargs="+", default=["vanilla", "collision"],
                    choices=["vanilla", "collision"])
     p.add_argument("--stats-only", action="store_true",
@@ -58,8 +63,9 @@ def main(argv=None) -> int:
     t0 = time.time()
 
     for i in range(args.n):
-        # Same scene and same endpoints for every variant: the only difference
-        # between the datasets must be the collision handling.
+        # One scene and one goal define a pseudo-task; the trajectories within
+        # it differ only in where they start. That is what makes them
+        # demonstrations OF something rather than unrelated motions.
         scene = random_scene(rng, num_objects=args.objects)
         checker = GripperCollisionChecker(scene.collision_manager())
         targets = [np.array([m.centroid[0], m.centroid[1], m.bounds[1][2]])
@@ -68,35 +74,49 @@ def main(argv=None) -> int:
         if endpoints is None:
             skipped += 1
             continue
-        T0, T1 = endpoints
+        _, T_goal = endpoints
+
+        starts = []
+        for _ in range(args.demos_per_task):
+            e = sample_free_endpoints(rng, checker, targets=targets)
+            if e is not None:
+                starts.append(e[0])
+        if len(starts) < args.demos_per_task:
+            skipped += 1
+            continue
+
         pcd = scene.point_cloud(args.points, rng)
 
         for variant in args.variants:
-            if variant == "vanilla":
-                path = vanilla_trajectory(T0, T1, args.waypoints)
-                frac = checker.collision_fraction(path)
-                report = {"collision_fraction_after": frac,
-                          "was_colliding": frac > 0, "detours_inserted": 0,
-                          "resolved": frac == 0.0}
-            else:
-                path, report = collision_aware_trajectory(
-                    T0, T1, checker, args.waypoints)
+            task_paths = []
+            for T_start in starts:
+                if variant == "vanilla":
+                    path = vanilla_trajectory(T_start, T_goal, args.waypoints)
+                    frac = checker.collision_fraction(path)
+                    report = {"collision_fraction_after": frac,
+                              "was_colliding": frac > 0, "detours_inserted": 0,
+                              "resolved": frac == 0.0}
+                else:
+                    path, report = collision_aware_trajectory(
+                        T_start, T_goal, checker, args.waypoints)
+                task_paths.append(np.stack(path))
 
-            s = stats[variant]
-            s["collision_fraction"].append(report["collision_fraction_after"])
-            s["colliding_trajectories"] += int(report["collision_fraction_after"] > 0)
-            s["detours"] += report["detours_inserted"]
-            if report["was_colliding"]:
-                s["resolved"] += int(report["resolved"])
+                st = stats[variant]
+                st["collision_fraction"].append(report["collision_fraction_after"])
+                st["colliding_trajectories"] += int(report["collision_fraction_after"] > 0)
+                st["detours"] += report["detours_inserted"]
+                if report["was_colliding"]:
+                    st["resolved"] += int(report["resolved"])
 
             if not args.stats_only:
                 samples[variant].append({
                     "pcd": pcd.astype(np.float32),
-                    "T_w_es": np.stack(path).astype(np.float32),
-                    "grips": np.array(
-                        [1.0] * (args.waypoints // 2)
-                        + [0.0] * (args.waypoints - args.waypoints // 2),
-                        dtype=np.float32),
+                    "T_w_es": np.stack(task_paths).astype(np.float32),
+                    "grips": np.tile(
+                        np.array([1.0] * (args.waypoints // 2)
+                                 + [0.0] * (args.waypoints - args.waypoints // 2),
+                                 dtype=np.float32),
+                        (args.demos_per_task, 1)),
                 })
 
         generated += 1
@@ -106,12 +126,14 @@ def main(argv=None) -> int:
     print(f"\ngenerated {generated} scenes in {time.time()-t0:.0f}s"
           f"  ({(time.time()-t0)/max(1,generated)*1000:.0f} ms/scene)"
           f"  [{skipped} scenes skipped: no collision-free endpoints]\n")
-    summary = {"n": generated, "skipped": skipped, "seed": args.seed, "waypoints": args.waypoints,
+    summary = {"n": generated, "skipped": skipped, "seed": args.seed,
+               "demos_per_task": args.demos_per_task, "waypoints": args.waypoints,
                "objects_per_scene": args.objects, "variants": {}}
     for variant in args.variants:
         s = stats[variant]
         fracs = np.array(s["collision_fraction"])
-        rate = s["colliding_trajectories"] / max(1, generated)
+        n_traj = max(1, generated * args.demos_per_task)
+        rate = s["colliding_trajectories"] / n_traj
         entry = {
             "colliding_trajectories": s["colliding_trajectories"],
             "colliding_rate": rate,
@@ -120,7 +142,7 @@ def main(argv=None) -> int:
         }
         summary["variants"][variant] = entry
         print(f"{variant:10s} trajectories with any collision: "
-              f"{s['colliding_trajectories']:4d}/{generated} ({100*rate:5.1f}%)   "
+              f"{s['colliding_trajectories']:4d}/{n_traj} ({100*rate:5.1f}%)   "
               f"mean colliding waypoints: {100*fracs.mean():5.1f}%   "
               f"detours: {s['detours']}")
 

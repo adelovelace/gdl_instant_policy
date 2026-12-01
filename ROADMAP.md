@@ -203,7 +203,34 @@ extension and not to a different data distribution.
 - Generate both datasets, `PD-Vanilla` and `PD-Collision`. Mac for a small test
   set; bulk generation on cluster CPU nodes.
 
-### Day 4 — Training (cluster)
+### Day 4 — Training: SCRIPT READY (2026-12-02)
+
+`train.py` + `scripts/train_all.slurm` (4-task array, one GPU each). Verified by
+actually training: loss 1.45 -> 0.52 in 60 steps on a dev set, and a checkpoint
+round-trips - saved on one run, reloaded with `load_from_checkpoint`, and used
+to predict actions.
+
+The study is a clean 2x2, enforced by a test:
+
+| variant | history_len | dataset |
+|---|---|---|
+| baseline | 1 | PD-Vanilla (reproduces the paper) |
+| history | 4 | PD-Vanilla (Extension A alone) |
+| collision | 1 | PD-Collision (Extension B alone) |
+| full | 4 | PD-Collision (both) |
+
+`train.py` warns loudly if a variant is paired with the wrong dataset, which
+would silently confound the two extensions.
+
+**All four must use the same `--steps`.** Otherwise the comparison measures
+training budget, not architecture.
+
+Checkpoints are plain `state_dict` + config, so they load with
+`weights_only=True` (which cannot execute code) and cross the Python 3.10
+cluster -> 3.8 container boundary. The unsafe path is a warned fallback, used
+only for the authors' pickled `model.pt`.
+
+### Day 4 (original plan) — Training (cluster)
 - Benchmark steps/s on one GPU node, then **fix one step budget for all variants**
   so the comparison is fair.
 - Launch Baseline, History-only, Collision-only, Full. The paper used 2.5M steps

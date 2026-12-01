@@ -139,7 +139,25 @@ class GraphDiffusion(nn.Module):
                              strict: bool = True, map_location: Optional[str] = None,
                              **kwargs) -> "GraphDiffusion":
         """Restore from a plain state_dict (see configs/README.md for why)."""
-        payload = torch.load(checkpoint_path, map_location=map_location or device)
+        # Our own checkpoints are plain tensors and config, so they load with
+        # weights_only=True, which cannot execute code. The authors' released
+        # model.pt is a pickled object and needs the unsafe path - so that is a
+        # deliberate fallback with a warning, not the default.
+        try:
+            payload = torch.load(checkpoint_path,
+                                 map_location=map_location or device,
+                                 weights_only=True)
+        except Exception:
+            import warnings
+
+            warnings.warn(
+                f"{checkpoint_path} is not a plain state_dict; loading it "
+                "unpickles and therefore EXECUTES code from that file. Expected "
+                "for the authors' released weights; unexpected for our own.",
+                RuntimeWarning, stacklevel=2)
+            payload = torch.load(checkpoint_path,
+                                 map_location=map_location or device,
+                                 weights_only=False)
         state = payload.get("state_dict", payload) if isinstance(payload, dict) else payload
         config = payload.get("config", {}) if isinstance(payload, dict) else {}
         config.update(kwargs)
