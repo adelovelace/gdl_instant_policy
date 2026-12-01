@@ -217,9 +217,31 @@ From the appendices, for implementation:
 | Mac ≠ cluster numbers | Open | Report all training results from the cluster only |
 | CEDIA container runtime | **Downgraded to nice-to-have** | Would allow parallel evaluation on the cluster; no longer blocking |
 
-## 6. Open items
+## 6. Released weights (reference policy)
 
-- [ ] Preserve `coppelia_mainthread.py` from the scratchpad into the repo
-- [ ] `git init` — the project is not yet version-controlled
+Downloaded and verified, ready for the Day 5 comparison:
+
+- **Path:** `../instant_policy/checkpoints/model.pt` — where `deploy_sim.py:20`
+  looks. Visible in the container as `/reference/checkpoints/model.pt`.
+- **Size:** 471,777,552 bytes (472 MB), upstream mtime 2024-11-19.
+- **sha256:** `119fa871091c7082b98d8a795dd80eca38295c4b7ab454e1f88549194bd4a4a5`
+- **Structure:** zip-format torch archive, 341 entries (`archive/data.pkl` + 337
+  tensor blobs).
+
+Recorded here because the file is far too large to version-control, so the
+checksum is the only provenance the report can cite.
+
+⚠️ `GraphDiffusion.load_from_checkpoint` unpickles this file, which **executes
+code on load**. Unavoidable when evaluating someone's released policy and normal
+for published checkpoints, but it means the reference evaluation runs upstream
+code: **run it inside the container, not on the host.** Worth a line in the
+report's reproducibility section.
+
+## 7. Open items
+
+- [ ] Preserve `coppelia_mainthread.py` from the scratchpad into `scripts/`
+- [x] ~~`git init`~~ — done, repo is `gdl_instant_policy/` (main)
+- [x] ~~Download the released weights~~ — done, see §6
 - [ ] Ask CEDIA about Apptainer / Docker access (optional now)
-- [ ] Fold the minimal `ObservationConfig` into the evaluation harness as the default
+- [ ] Fold the minimal `ObservationConfig` into the evaluation harness as the
+      default (noted in `eval/__init__.py`)
