@@ -1,7 +1,6 @@
 # Generated data and checkpoints: large, reproducible, not source.
 data/
 datasets/
-checkpoints/
 runs/
 outputs/
 wandb/
@@ -23,3 +22,10 @@ venv/
 
 # The authors' clone is a separate upstream repo, kept as a sibling directory.
 # Listed here only as a reminder that it is deliberately not tracked.
+
+# Checkpoints: ignore the weights, keep the provenance notes. The negations need
+# the explicit */ form because a bare "checkpoints/" stops git descending at all.
+checkpoints/*
+!checkpoints/reference/
+checkpoints/reference/*
+!checkpoints/reference/README.md
