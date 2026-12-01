@@ -37,6 +37,12 @@ def parse_args(argv=None):
     p.add_argument("--policy", default="random",
                    help="policy name; 'random'/'zero' until the model exists")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--action-mode", default="joint_velocity",
+                   choices=["joint_velocity", "ee_pose_ik"],
+                   help="joint_velocity suits the placeholder policies; "
+                        "ee_pose_ik is what the graph-diffusion policy needs "
+                        "(sim_utils.create_sim_env uses EndEffectorPoseViaIK, "
+                        "with an 8-vector action: 7 pose + 1 gripper)")
 
     rec = p.add_argument_group("recording (off by default: it costs throughput)")
     rec.add_argument("--record", action="store_true",
@@ -64,7 +70,7 @@ def main(argv=None) -> int:
     args = parse_args(argv)
 
     from rlbench.action_modes.action_mode import MoveArmThenGripper
-    from rlbench.action_modes.arm_action_modes import JointVelocity
+    from rlbench.action_modes.arm_action_modes import EndEffectorPoseViaIK, JointVelocity
     from rlbench.action_modes.gripper_action_modes import Discrete
     from rlbench.environment import Environment
     from rlbench.utils import name_to_task_class
@@ -80,7 +86,7 @@ def main(argv=None) -> int:
 
     obs_config = make_obs_config(record=args.record)
     print(f"run:      {tag}")
-    print(f"policy:   {args.policy}")
+    print(f"policy:   {args.policy}  (action mode: {args.action_mode})")
     print(f"record:   {'ON' if args.record else 'off'}"
           + (f" (first {args.record_n}/task"
              + (", plus failures" if args.record_failures else "") + ")"
@@ -88,8 +94,10 @@ def main(argv=None) -> int:
     print(f"cameras:  {describe(obs_config)}")
     print(f"out:      {out_dir}")
 
+    arm_mode = (EndEffectorPoseViaIK() if args.action_mode == "ee_pose_ik"
+                else JointVelocity())
     env = Environment(
-        action_mode=MoveArmThenGripper(JointVelocity(), Discrete()),
+        action_mode=MoveArmThenGripper(arm_mode, Discrete()),
         obs_config=obs_config,
         headless=True,
     )
@@ -194,6 +202,7 @@ def main(argv=None) -> int:
     summary = {
         "tag": tag,
         "policy": args.policy,
+        "action_mode": args.action_mode,
         "tasks": args.tasks,
         "rollouts_per_task": args.rollouts,
         "episode_length": args.episode_length,

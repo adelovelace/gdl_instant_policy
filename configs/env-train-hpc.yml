@@ -1,0 +1,18 @@
+# Conda environment for the CEDIA HPC GPU nodes.
+#   conda env create -f configs/env-train-hpc.yml
+#   conda activate ip-train
+#
+# Python 3.10 here, 3.8 in the evaluation container. That mismatch is fine
+# *provided* checkpoints are saved as plain state_dicts rather than pickled
+# module objects: a state_dict is portable across Python versions, a pickled
+# LightningModule is not. See ROADMAP.md.
+name: ip-train
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu121
+      - -f https://data.pyg.org/whl/torch-2.4.0+cu121.html
+      - -r requirements-train.txt

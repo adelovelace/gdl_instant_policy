@@ -1,0 +1,39 @@
+# Training environment for the CEDIA HPC (GPU nodes).
+#
+# Install (CUDA 12.1 build):
+#   pip install -r configs/requirements-train.txt \
+#       --extra-index-url https://download.pytorch.org/whl/cu121 \
+#       -f https://data.pyg.org/whl/torch-2.4.0+cu121.html
+#
+# torch is pinned to 2.4.0 to MATCH THE EVALUATION CONTAINER exactly. The
+# container is stuck at 2.4.0 (Ubuntu 20.04 -> Python 3.8 -> no cp38 wheels
+# after 2.4.x), and a checkpoint trained here is loaded there. Keeping one
+# torch version on both sides removes a whole class of "trained fine, will not
+# load" failures on evaluation day.
+#
+# The cluster is CentOS 7 (glibc 2.17). torch 2.4.0 ships manylinux2014 wheels,
+# which is exactly glibc 2.17 - newer torch releases moved to manylinux_2_28
+# and would NOT run there. Another reason the pin is 2.4.0.
+#
+# If the cluster's driver is too old for CUDA 12.1, swap both URLs to cu118:
+#   check with `nvidia-smi` (driver >= 530 for cu121, >= 520 for cu118)
+
+torch==2.4.0
+torch_geometric==2.6.1
+
+# Compiled PyG extensions: torch_cluster provides fps()/radius(), which the
+# graph construction depends on. These must come from the -f index above, which
+# builds them against the exact torch version.
+torch_cluster==1.6.3
+torch_scatter==2.1.2
+
+# Shared with the evaluation container, for data generation and geometry.
+numpy==1.24.4
+scipy==1.10.1
+trimesh==4.12.2
+open3d==0.19.0
+
+# Training utilities
+tqdm
+pyyaml
+tensorboard

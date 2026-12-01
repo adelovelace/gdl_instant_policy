@@ -1,24 +1,35 @@
 """Observation configuration for evaluation.
 
-Rendering dominates the simulator's per-step cost, so what the cameras produce
-is the main performance knob. Measured on this machine (docker/bench_sim.py):
+The cameras must match the authors', or the policy sees a different scene than
+it was trained on. `sim_utils.get_point_cloud` fuses **front + left_shoulder +
+right_shoulder**, masked by `mask > 60`, and does **not** use the wrist camera:
 
-    set_all(True)                      0.482 s/step  (2.1 steps/s)
-    front+wrist, point cloud + mask    0.200 s/step  (5.0 steps/s)
+    def get_point_cloud(obs, camera_names=('front', 'left_shoulder', 'right_shoulder')):
+        ...
+        masked_pcd = ordered_pcd[mask > 60]
 
-Instant Policy consumes segmented point clouds and never reads RGB, so the fast
-configuration is the correct one for producing numbers. RGB is switched on only
-when recording video, and only for the camera being recorded.
+So this config renders point cloud + mask on those three and nothing else. RGB
+and depth stay off because the model reads neither; RGB is switched on only for
+the recording camera when `--record` is passed.
+
+Rendering dominates per-step cost, so this is the main performance knob - see
+docker/bench_sim.py for measured rates.
 """
 
 from typing import Tuple
 
 from rlbench.observation_config import ObservationConfig
 
-# The camera whose RGB is recorded. Third-person: a wrist view makes it hard to
-# see what the gripper is doing relative to the scene, which is the thing you
-# look at a video to judge.
+# The cameras the authors fuse. Changing this changes what the policy sees.
+POLICY_CAMERAS: Tuple[str, ...] = ("front", "left_shoulder", "right_shoulder")
+
+# Unused by the policy; rendered only to make a watchable video.
 RECORD_CAMERA = "front"
+
+# sim_utils.get_point_cloud: RLBench handles above this are task objects.
+MASK_OBJECT_THRESHOLD = 60
+
+ALL_CAMERAS = ("left_shoulder", "right_shoulder", "overhead", "front", "wrist")
 
 
 def make_obs_config(
@@ -28,26 +39,31 @@ def make_obs_config(
     """Build the evaluation observation config.
 
     Args:
-        record: enable RGB on the recording camera. Costs real time - it is the
-            difference between the two rows above - so it defaults to off and
-            should be enabled for a few illustrative rollouts, not a whole suite.
-        image_size: per-camera render size. The paper uses 128x128.
+        record: enable RGB on the recording camera. Costs throughput, so it
+            defaults to off and belongs on a few illustrative rollouts rather
+            than a whole scored suite.
+        image_size: per-camera render size (paper: 128x128).
     """
     cfg = ObservationConfig()
-    cfg.set_all(True)
+    cfg.set_all(False)
 
-    # Three of RLBench's five cameras are unused: not rendering them is most of
-    # the 2.4x speedup.
-    for cam in (
-        cfg.left_shoulder_camera,
-        cfg.right_shoulder_camera,
-        cfg.overhead_camera,
-    ):
-        cam.set_all(False)
-
-    for cam in (cfg.front_camera, cfg.wrist_camera):
+    for name in POLICY_CAMERAS:
+        cam = getattr(cfg, f"{name}_camera")
+        cam.point_cloud = True
+        cam.mask = True
+        # depth must stay on: RLBench derives the point cloud from it, and with
+        # depth=False the point cloud comes back None (verified, not assumed).
+        cam.depth = True
         cam.rgb = False
         cam.image_size = image_size
+
+    # Proprioception: the harness needs gripper_pose and gripper_open to build
+    # T_w_e and the grip flag (sim_utils.rl_bench_demo_to_sample).
+    cfg.joint_positions = True
+    cfg.joint_velocities = True
+    cfg.gripper_pose = True
+    cfg.gripper_open = True
+    cfg.gripper_joint_positions = True
 
     if record:
         getattr(cfg, f"{RECORD_CAMERA}_camera").rgb = True
@@ -56,9 +72,9 @@ def make_obs_config(
 
 
 def describe(cfg: ObservationConfig) -> str:
-    """One-line summary, so a run's log says what it actually rendered."""
+    """One-line summary, so a run's log records what it actually rendered."""
     parts = []
-    for name in ("left_shoulder", "right_shoulder", "overhead", "front", "wrist"):
+    for name in ALL_CAMERAS:
         cam = getattr(cfg, f"{name}_camera")
         on = [k for k in ("rgb", "depth", "mask", "point_cloud") if getattr(cam, k)]
         if on:

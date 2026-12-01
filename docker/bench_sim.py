@@ -26,25 +26,17 @@ def main() -> int:
     from rlbench.observation_config import ObservationConfig
     from rlbench.tasks import LampOn
 
-    # Rendering dominates the per-step cost, and set_all(True) renders every one
-    # of RLBench's five cameras with RGB + depth + mask + point cloud. Instant
-    # Policy consumes point clouds from far fewer, so "--minimal" measures the
-    # configuration the project would actually run.
-    minimal = "--minimal" in sys.argv
-    obs_config = ObservationConfig()
-    obs_config.set_all(True)
-    if minimal:
-        for cam in (
-            obs_config.left_shoulder_camera,
-            obs_config.right_shoulder_camera,
-            obs_config.overhead_camera,
-        ):
-            cam.set_all(False)
-        # Keep front + wrist, but only the point cloud and mask that the graph
-        # construction needs - RGB is never read.
-        for cam in (obs_config.front_camera, obs_config.wrist_camera):
-            cam.rgb = False
-    print(f"config: {'minimal (front+wrist, pcd+mask)' if minimal else 'set_all(True)'}")
+    # One source of truth for what gets rendered: the evaluation harness's
+    # config, which matches the authors' three fused cameras. Measuring a
+    # different configuration from the one evaluation uses would make these
+    # numbers fiction.
+    import sys as _sys
+    _sys.path.insert(0, "/workspace")
+    from eval.obs_config import describe, make_obs_config
+
+    record = "--record" in _sys.argv
+    obs_config = make_obs_config(record=record)
+    print(f"config: {describe(obs_config)}")
 
     env = Environment(
         action_mode=MoveArmThenGripper(JointVelocity(), Discrete()),

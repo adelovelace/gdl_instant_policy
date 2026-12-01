@@ -39,26 +39,30 @@ closed-loop comparison should be.
 
 ### Measured throughput (`docker/bench_sim.py`)
 
-| | `set_all(True)` | minimal (front+wrist, pcd+mask) |
-|---|---|---|
-| CoppeliaSim launch | 1.32 s | 1.32 s |
-| task reset | 1.75 s | 1.17 s |
-| **env step** | 0.482 s (2.1/s) | **0.200 s (5.0/s)** |
-| step p95 | 0.498 s | 0.207 s |
-| **4 tasks × 50 rollouts @ 100 steps** | 2.77 h | **1.17 h** |
-| 4 tasks × 50 rollouts @ 200 steps | 5.45 h | 2.28 h |
+| | value |
+|---|---|
+| CoppeliaSim launch | 1.3 s |
+| task reset | ~1.2 s |
+| **env step** | **0.359 s -> 2.8 steps/s** |
+| **4 tasks x 50 rollouts @ 100 steps** | **~2.1 h** |
+| 4 tasks x 50 rollouts @ 200 steps | ~4.1 h |
 
-Rendering dominates, not physics: dropping the three unused cameras and RGB gives
-**2.4×**. p95 within 3% of the mean — no stalls from the emulation layer.
+**Correction (2026-12-01).** An earlier measurement of 0.200 s/step (5.0
+steps/s, ~1.17 h) was taken with the wrong cameras - front + wrist. Reading
+`sim_utils.get_point_cloud` showed the authors fuse **front + left_shoulder +
+right_shoulder** and never use the wrist camera, so the policy must see three
+cameras, not two. The numbers above are the corrected, honest figures for the
+configuration evaluation actually runs. Rendering still dominates: `set_all(True)`
+costs 0.482 s/step, so restricting to point cloud + mask on three cameras still
+saves ~25%.
 
-**Consequence for the plan:** a full evaluation sweep costs ~1 h single-process
-and rollouts are embarrassingly parallel, so the suite can be re-run per model
-variant rather than once. The budget supports all four variants (Baseline,
-History-only, Collision-only, Full) rather than only Baseline vs Full.
+The suite remains affordable at ~2 h single-process, and rollouts parallelise,
+so all four model variants stay within budget.
 
-**Always run evaluation with the minimal `ObservationConfig`.** Instant Policy
-consumes point clouds and never reads RGB; `set_all(True)` more than doubles cost
-for data the model discards.
+**The camera set is not a tuning knob.** `eval/obs_config.py` renders point
+cloud + mask on exactly the three cameras the authors fuse. Changing it changes
+what the policy sees, which would invalidate any comparison against the released
+weights. RGB is added only for `--record`.
 
 ---
 

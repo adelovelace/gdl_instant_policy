@@ -79,6 +79,30 @@ RUN python3 -m pip install --no-cache-dir \
         numpy scipy trimesh open3d-cpu 2>/dev/null || \
     python3 -m pip install --no-cache-dir numpy scipy trimesh
 
+# --- torch + PyTorch Geometric ----------------------------------------------
+# Evaluation queries the policy during rollouts, in the same process as the
+# simulator, so the model has to be importable *here* - not just in the
+# training environment.
+#
+# Versions are forced by the base image: Ubuntu 20.04 gives Python 3.8, and
+# torch dropped cp38 wheels after 2.4.x. torch 2.4.0 is therefore the ceiling,
+# and it is the newest release for which PyG also publishes cp38 wheels of the
+# compiled extensions (torch_cluster 1.6.3+pt24cpu).
+#
+# The CPU index is deliberate: the default PyPI wheel drags in the whole CUDA
+# runtime (~2.5 GB) for a container that has no GPU.
+ARG TORCH_VERSION=2.4.0
+RUN python3 -m pip install --no-cache-dir \
+        --index-url https://download.pytorch.org/whl/cpu \
+        "torch==${TORCH_VERSION}"
+
+# torch_cluster supplies fps() and radius(), which the graph construction needs;
+# without it PyG raises at import of those ops rather than at install time.
+RUN python3 -m pip install --no-cache-dir \
+        -f "https://data.pyg.org/whl/torch-${TORCH_VERSION}+cpu.html" \
+        torch_cluster torch_scatter
+RUN python3 -m pip install --no-cache-dir "torch_geometric==2.6.1"
+
 WORKDIR /workspace
 
 # Every command gets a virtual X display, which CoppeliaSim needs even headless.
