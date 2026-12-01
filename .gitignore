@@ -1,0 +1,25 @@
+# Generated data and checkpoints: large, reproducible, not source.
+data/
+datasets/
+checkpoints/
+runs/
+outputs/
+wandb/
+*.ckpt
+*.pt
+*.pth
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store
+
+# The authors' clone is a separate upstream repo, kept as a sibling directory.
+# Listed here only as a reminder that it is deliberately not tracked.

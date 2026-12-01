@@ -1,0 +1,225 @@
+# Instant Policy — Reproduction + Two Extensions
+
+**Status as of 2026-12-01.** Supersedes `Instant Policy Research Roadmap.pdf`
+(the original 4-week Gemini plan) and the 1-week plan agreed in chat.
+
+Reproduce *Instant Policy: In-Context Imitation Learning via Graph Diffusion*
+(Vosylius & Johns, ICLR 2025, arXiv 2411.12633v2) in PyTorch Geometric, then add
+two extensions addressing limitations the authors state, and compare against the
+baseline across a suite of simulated manipulation tasks. All experiments in
+simulation.
+
+- **Extension A — History subgraph (sliding-window attention).** Replaces the
+  single current local graph with a short horizon of past local graphs connected
+  sequentially, to lift the Markovian bottleneck.
+- **Extension B — Collision-aware pseudo-demonstrations.** Upgrades the data
+  generator to produce physics- and collision-aware pseudo-demonstrations instead
+  of straight geometric interpolations.
+
+---
+
+## 1. The evaluation blocker is resolved
+
+The original plan's main schedule risk was that **RLBench success rates need
+CoppeliaSim running somewhere, and neither machine could do it.** Day 1 carried a
+fallback to offline-only metrics if no platform worked by day 4.
+
+**That fallback is no longer needed.** Closed-loop evaluation runs on the Mac in
+Docker, verified end to end. The planned comparison (4 tasks × 50 rollouts) is
+affordable, so the report will contain real success rates, not a hole where the
+closed-loop comparison should be.
+
+### Platform decisions (settled, do not revisit)
+
+| | Role | Why |
+|---|---|---|
+| **Mac (Apple Silicon) + Docker** | Data generation, evaluation, analysis, write-up | Only working CoppeliaSim host. `linux/amd64` under emulation |
+| **CEDIA HPC** | GPU training only | CentOS 7, glibc 2.17, no container runtime available to this account → **cannot run CoppeliaSim**. Verified, not assumed |
+| Native macOS CoppeliaSim | Abandoned | Version mismatch, see §3 |
+
+### Measured throughput (`docker/bench_sim.py`)
+
+| | `set_all(True)` | minimal (front+wrist, pcd+mask) |
+|---|---|---|
+| CoppeliaSim launch | 1.32 s | 1.32 s |
+| task reset | 1.75 s | 1.17 s |
+| **env step** | 0.482 s (2.1/s) | **0.200 s (5.0/s)** |
+| step p95 | 0.498 s | 0.207 s |
+| **4 tasks × 50 rollouts @ 100 steps** | 2.77 h | **1.17 h** |
+| 4 tasks × 50 rollouts @ 200 steps | 5.45 h | 2.28 h |
+
+Rendering dominates, not physics: dropping the three unused cameras and RGB gives
+**2.4×**. p95 within 3% of the mean — no stalls from the emulation layer.
+
+**Consequence for the plan:** a full evaluation sweep costs ~1 h single-process
+and rollouts are embarrassingly parallel, so the suite can be re-run per model
+variant rather than once. The budget supports all four variants (Baseline,
+History-only, Collision-only, Full) rather than only Baseline vs Full.
+
+**Always run evaluation with the minimal `ObservationConfig`.** Instant Policy
+consumes point clouds and never reads RGB; `set_all(True)` more than doubles cost
+for data the model discards.
+
+---
+
+## 2. Done
+
+### Environment (complete, verified)
+
+- **`docker/` image: CoppeliaSim 4.1 + PyRep + RLBench on Ubuntu 20.04/amd64.**
+  Smoke test passes: launches RLBench headless, resets `LampOn`, returns
+  populated `front_point_cloud (128,128,3)`, `front_mask (128,128)`,
+  `wrist_point_cloud`, `gripper_pose (7,)`.
+- Docker Desktop updated 4.68.0 → 4.101.0 (daemon 29.10.1).
+- `docker/smoke_test.py` — pipeline check with per-stage timing.
+- `docker/bench_sim.py` — throughput benchmark. **Re-run on any new host to
+  re-plan with its own numbers.**
+- `docker/run.sh`, `docker/entrypoint.sh` — project mounted at `/workspace`.
+
+### Four real defects found and fixed
+
+1. **`xvfb-run` deadlocks under qemu emulation.** It starts Xvfb, then blocks in
+   `wait` for the server to raise `SIGUSR1`; that handshake never completes under
+   emulation, so the command never runs. Presented as a silent 4-hour hang with
+   no output and 0% CPU — nothing to do with CoppeliaSim or emulation speed.
+   *Fix:* the entrypoint starts Xvfb itself and polls for `/tmp/.X11-unix/X$N`.
+2. **Missing `libglib2.0-0`.** `libcoppeliaSim.so`, the `coppeliaSim` binary and
+   PyRep's `_sim_cffi` all link `libglib-2.0`/`libgthread-2.0`; without it
+   `import pyrep` fails outright.
+3. **`QT_QPA_PLATFORM=offscreen` suppresses vision-sensor rendering.** Would have
+   produced empty point clouds *with no error*. The entrypoint unsets it now that
+   a real Xvfb display exists. The nastiest of the four: it fails silently.
+4. **Apt could not reach `archive.ubuntu.com`** (port 80 filtered on this
+   network) → `ARG APT_MIRROR`, overridable at build time.
+
+### Reconnaissance
+
+- **Repo cloned** (`instant_policy/`, commit `7228173`). **It ships no training
+  code** — only `deploy.py`, `deploy_sim.py`, `sim_utils.py`, `utils.py` and a
+  compiled `instant_policy.so` with an `instant_policy.pyi` stub. The model
+  therefore has to be reimplemented from the paper's appendices; the `.pyi` gives
+  the signatures and the released weights give a reference policy to evaluate
+  against.
+- Paper text extracted; architecture and hyperparameters pulled from the
+  appendices (see §4).
+- HPC surveyed: CentOS 7, glibc 2.17, no usable container runtime.
+
+### Native macOS attempt — closed out
+
+Pushed as far as it goes, and worth recording because two of the findings are
+real bugs rather than configuration mistakes:
+
+- Built a correct `COPPELIASIM_ROOT` for macOS (merged symlink tree over
+  `Contents/MacOS` + `Contents/Resources`).
+- **CoppeliaSim's macOS `libcoppeliaSim.dylib` has a wrong install name** — its
+  own `LC_ID_DYLIB` points at `QtCore.framework`, causing
+  `Symbol not found: __simAddForceSensorCumulativeForcesAndTorques`. Fixed with
+  `install_name_tool -id` + re-signing.
+- **PyRep's symlink guard uses `os.path.exists`**, which follows links, so its
+  `libcoppeliaSim.so` check always fails on macOS and breaks `pip install`.
+- **Solved the Cocoa main-thread crash** (`API misuse: setting the main menu on a
+  non-main thread`) by inverting PyRep's threading so the UI loop owns the main
+  thread — PyRep then launches, steps and shuts down CoppeliaSim natively on
+  macOS, contrary to its documented Linux-only support.
+- **Dead end regardless:** the installed CoppeliaSim is 4.10, PyRep requires 4.1.
+  RLBench's `task_design.ttt` loads with **0 objects** under 4.10, so the Panda
+  handle does not exist. Not fixable by configuration → Docker.
+
+⚠️ The main-thread fix (`coppelia_mainthread.py`) currently exists **only in the
+session scratchpad, which gets cleared.** Decide whether to preserve it in the
+repo (recommended — it is a genuine contribution even though Docker supersedes it
+for running experiments).
+
+---
+
+## 3. Remaining plan
+
+Environment work is done; **none of the research code is written yet.** That is
+the whole remaining risk. Days below are working days from 2026-12-02.
+
+### Day 2 — Repo, environment, model skeleton
+- Git repo (`git init`; project is not yet under version control), cluster as a
+  second remote. Pinned `torch` + `torch_geometric` env for the Mac, plus a
+  cluster environment file.
+- Read `instant_policy.pyi`; write PyG module signatures to match.
+- Encoder + the three heterogeneous graph transformers (σ, ϕ, ψ).
+  **Fix the `radius` row/col ordering bug from the PDF sketch before anything
+  else** — it silently reverses message direction.
+- Shape tests; overfit a single trajectory to prove the loss can reach ~0.
+
+### Day 3 — Extensions and data
+- **Extension A:** history subgraph + temporal edges; verify the horizon actually
+  carries gradient (ablate by zeroing history edges and confirm the loss changes).
+- **Extension B:** collision-aware generator (trimesh collision checks,
+  deterministic detour). Report collision rate before/after on a sample.
+- Generate both datasets, `PD-Vanilla` and `PD-Collision`. Mac for a small test
+  set; bulk generation on cluster CPU nodes.
+
+### Day 4 — Training (cluster)
+- Benchmark steps/s on one GPU node, then **fix one step budget for all variants**
+  so the comparison is fair.
+- Launch Baseline, History-only, Collision-only, Full. The paper used 2.5M steps
+  (~5 days on a 3080-Ti) — far beyond this budget, so the fixed budget is a
+  stated, honest deviation, and the released weights anchor what full training
+  achieves.
+- Watch losses descend before committing the full run.
+
+### Day 5 — Evaluation (Mac, Docker)
+- 4 tasks (Turn lamp on, Open microwave, Flip switch, Push button) × 50 rollouts
+  per checkpoint, minimal `ObservationConfig`, parallel workers.
+- Evaluate the released weights too, as a reference point.
+- Offline metrics as a *supplement* now, not a fallback: held-out
+  pseudo-demonstration validation loss (cf. paper Fig. 6), collision and stall
+  statistics.
+
+### Day 6 — Analysis
+- Success rates with Wilson confidence intervals (50 rollouts is small; intervals
+  are not optional).
+- Training curves; attention weights on history edges (does Extension A attend to
+  the past, or ignore it?).
+- Sanity-check against the paper's reported numbers.
+
+### Day 7 — Write-up, with buffer
+- Report + presentation. Keep the last half-day as buffer.
+
+---
+
+## 4. Reference — architecture to reproduce
+
+From the appendices, for implementation:
+
+- **Graphs:** local `G_l(P^t, T_WE, s_g)`, context `G_c`, action `G_a`;
+  three sequential heterogeneous graph transformers (2 layers each, hidden 1024,
+  16 heads × 64 dim).
+- **Nodes:** M=16 scene nodes (PointNet++ set abstraction, frozen
+  occupancy-network encoder, 512-dim), 6 gripper keypoint nodes.
+- **Shapes:** N=2 demos, L=10 waypoints, T=8 predicted actions, 2048-point clouds
+  in the end-effector frame.
+- **Diffusion:** flow prediction, decoupled translation/rotation `[∇p_t, ∇p_r]`,
+  DDIM denoising, SVD alignment (Arun et al.), per-node ε ∈ ℝ⁷.
+- **Edges:** NeRF-style sinusoidal encodings, D=10 frequencies.
+- **Training (paper):** AdamW, lr 1e-5, 2.5M steps, float16, `torch.compile`,
+  ~700K unique trajectories.
+- **PyG building blocks:** `TransformerConv` (Shi et al. 2020), `HeteroConv`,
+  `PointNetConv`, `fps`, `radius`.
+
+---
+
+## 5. Risks
+
+| Risk | Status | Mitigation |
+|---|---|---|
+| ~~No evaluation platform~~ | **Resolved** | Mac + Docker, verified and benchmarked |
+| **Research code unstarted** | **Now the top risk** | Days 2–3 are the critical path; cut to Baseline vs Full if they slip |
+| Training budget ≪ paper's 2.5M steps | Open | One fixed budget for all variants; state the deviation; released weights as reference |
+| Extensions may not help at a small step budget | Open | A negative result is reportable **if** the comparison is fair and intervals are shown |
+| 50 rollouts → wide intervals | Open | Wilson intervals; evaluation is cheap enough to raise the count if a result is marginal |
+| Mac ≠ cluster numbers | Open | Report all training results from the cluster only |
+| CEDIA container runtime | **Downgraded to nice-to-have** | Would allow parallel evaluation on the cluster; no longer blocking |
+
+## 6. Open items
+
+- [ ] Preserve `coppelia_mainthread.py` from the scratchpad into the repo
+- [ ] `git init` — the project is not yet version-controlled
+- [ ] Ask CEDIA about Apptainer / Docker access (optional now)
+- [ ] Fold the minimal `ObservationConfig` into the evaluation harness as the default
