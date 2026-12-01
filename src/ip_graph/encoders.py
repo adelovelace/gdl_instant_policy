@@ -67,7 +67,11 @@ class SetAbstraction(nn.Module):
 
         num_points = pos.shape[0]
         ratio = min(1.0, self.num_centroids / max(1, num_points))
-        idx = fps(pos, batch=batch, ratio=ratio)
+        # random_start defaults to True, which makes the chosen scene nodes -
+        # and therefore the policy's output - different on every call for the
+        # same observation. Evaluation rollouts must be reproducible, so the
+        # start is random only while training, where it acts as augmentation.
+        idx = fps(pos, batch=batch, ratio=ratio, random_start=self.training)
         # fps returns a ratio of points, so the count can be off by one.
         idx = idx[: self.num_centroids] if batch is None else idx
 

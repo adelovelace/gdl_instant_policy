@@ -155,14 +155,23 @@ class GraphDiffusion(nn.Module):
 
     # --- graph assembly ------------------------------------------------------
 
-    def _encode_local(self, pcd: Tensor, grip: float) -> Dict[str, Tensor]:
-        """One local graph's node features and positions."""
+    def _encode_local(self, pcd: Tensor, grip: float,
+                      pose: Optional[Tensor] = None) -> Dict[str, Tensor]:
+        """One local graph's node features and positions.
+
+        Args:
+            pose: [4, 4] placing this timestep's gripper keypoints. Used for
+                history steps, whose gripper sat somewhere else relative to
+                now; None means the current frame (identity).
+        """
         feats, pos, _ = self.encoder(pcd)
         dev = pcd.device
         kp_idx = torch.arange(NUM_GRIPPER_KEYPOINTS, device=dev)
         from ip_graph.graphs import GRIPPER_KEYPOINTS
 
         g_pos = GRIPPER_KEYPOINTS.to(dev)
+        if pose is not None:
+            g_pos = g_pos @ pose[:3, :3].transpose(-1, -2) + pose[:3, 3]
         g_feat = self.gripper_embed(kp_idx) + self.grip_proj(
             torch.full((NUM_GRIPPER_KEYPOINTS, 1), float(grip), device=dev)
         )
@@ -208,30 +217,62 @@ class GraphDiffusion(nn.Module):
         # send into the current graph. They are appended to the node tensors so
         # one HeteroConv call covers both, which is what "in-context" means
         # here: no weights change, the demos are just more nodes.
+        # Node layout for phi, in this order:
+        #   [current] [demo waypoints ...] [history, oldest -> newest]
+        # Demonstrations and history are both extra source nodes, but they
+        # reach the current graph through *different* edge types, so attention
+        # over "what the demonstrator did" and "what I just did" is learned
+        # separately.
+        n_cur_g = gp.shape[0]
         demo_g_x = [d["gripper_x"] for d in demos]
         demo_g_p = [d["gripper_pos"] for d in demos]
         demo_s_x = [d["scene_x"] for d in demos]
         demo_s_p = [d["scene_pos"] for d in demos]
-        if history:
-            for h_pcd, h_grip in history:
-                h = self._encode_local(h_pcd, h_grip)
-                demo_g_x.append(h["gripper_x"])
-                demo_g_p.append(h["gripper_pos"])
 
-        all_g_x = torch.cat([x["gripper"]] + demo_g_x, dim=0) if demo_g_x else x["gripper"]
-        all_g_p = torch.cat([gp] + demo_g_p, dim=0) if demo_g_p else gp
+        hist_g_x: List[Tensor] = []
+        hist_g_p: List[Tensor] = []
+        for item in history or []:
+            h_pcd, h_grip = item[0], item[1]
+            T_rel = item[2] if len(item) > 2 else None
+            h = self._encode_local(h_pcd, h_grip, pose=T_rel)
+            hist_g_x.append(h["gripper_x"])
+            hist_g_p.append(h["gripper_pos"])
+            demo_s_x.append(h["scene_x"])
+            demo_s_p.append(h["scene_pos"])
+
+        all_g_x = torch.cat([x["gripper"]] + demo_g_x + hist_g_x, dim=0)
+        all_g_p = torch.cat([gp] + demo_g_p + hist_g_p, dim=0)
         all_s_x = torch.cat([x["scene"]] + demo_s_x, dim=0) if demo_s_x else x["scene"]
         all_s_p = torch.cat([sp] + demo_s_p, dim=0) if demo_s_p else sp
 
-        n_cur_g = gp.shape[0]
         ctx_ei, ctx_ea = {}, {}
-        if all_g_p.shape[0] > n_cur_g:
-            src_g = torch.arange(n_cur_g, all_g_p.shape[0], device=dev)
+        n_demo_g = sum(t_.shape[0] for t_ in demo_g_x)
+        if n_demo_g:
+            src_g = torch.arange(n_cur_g, n_cur_g + n_demo_g, device=dev)
             dst_g = torch.arange(n_cur_g, device=dev)
             e = torch.stack([src_g.repeat_interleave(n_cur_g), dst_g.repeat(src_g.numel())])
             ctx_ei[("gripper", "ctx", "gripper")] = e
             ctx_ea[("gripper", "ctx", "gripper")] = edge_attr_from_positions(
                 all_g_p, all_g_p, e, self.num_frequencies)
+
+        # --- Extension A: temporal edges ------------------------------------
+        if hist_g_p:
+            from ip_graph.history import temporal_edges
+
+            base = n_cur_g + n_demo_g
+            counts = [t_.shape[0] for t_ in hist_g_p] + [n_cur_g]
+            e_hist = temporal_edges(counts, device=dev)
+            # temporal_edges indexes a concatenation that puts the current step
+            # last; remap onto the real layout, where it is first.
+            total_hist = sum(counts[:-1])
+            src, dst = e_hist[0], e_hist[1]
+            remap = lambda idx: torch.where(  # noqa: E731
+                idx >= total_hist, idx - total_hist, idx + base)
+            e_hist = torch.stack([remap(src), remap(dst)], dim=0)
+            ctx_ei[("gripper", "hist", "gripper")] = e_hist
+            ctx_ea[("gripper", "hist", "gripper")] = edge_attr_from_positions(
+                all_g_p, all_g_p, e_hist, self.num_frequencies)
+
         phi_x = self.phi({"scene": all_s_x, "gripper": all_g_x}, ctx_ei, ctx_ea)
         x = {"scene": phi_x["scene"][: sp.shape[0]], "gripper": phi_x["gripper"][:n_cur_g]}
 
@@ -266,9 +307,13 @@ class GraphDiffusion(nn.Module):
             grips: [T, 1] in {-1, +1}; -1 close, +1 open.
         """
         dev = torch.device(self.device_str)
+        from ip_graph.history import from_live_obs
+
         live = full_sample["live"]
-        live_pcd = torch.as_tensor(np.asarray(live["obs"][0]), dtype=torch.float32, device=dev)
-        live_grip = float(np.asarray(live["grips"][0]).reshape(-1)[0])
+        # A history window is just a longer live list, newest last - so the
+        # extension stays wire-compatible with the released model's format.
+        live_pcd, live_grip, history = from_live_obs(live, device=dev)
+        history = history[-(self.history_len - 1):] if self.history_len > 1 else []
 
         demos = []
         for demo in full_sample["demos"][: self._num_demos]:
@@ -286,6 +331,7 @@ class GraphDiffusion(nn.Module):
             flow = self.denoise_step(
                 live_pcd, live_grip, demos, action_pos, action_id,
                 timestep=float(t) / self.scheduler.num_train_steps,
+                history=history,
             )
             # Translation and rotation components are decoupled; both act on
             # keypoint positions, the SVD turns them back into one transform.
@@ -349,8 +395,10 @@ class GraphDiffusion(nn.Module):
 
         dev = torch.device(self.device_str)
         live = full_sample["live"]
-        live_pcd = torch.as_tensor(np.asarray(live["obs"][0]), dtype=torch.float32, device=dev)
-        live_grip = float(np.asarray(live["grips"][0]).reshape(-1)[0])
+        from ip_graph.history import from_live_obs
+
+        live_pcd, live_grip, history = from_live_obs(live, device=dev)
+        history = history[-(self.history_len - 1):] if self.history_len > 1 else []
         demos = self.encode_demos(full_sample["demos"], dev)
 
         T = gt_actions.shape[0]
@@ -369,7 +417,7 @@ class GraphDiffusion(nn.Module):
         action_id = torch.arange(T, device=dev).repeat_interleave(kp.shape[0])
 
         flow = self.denoise_step(live_pcd, live_grip, demos, action_pos,
-                                 action_id, timestep=timestep)
+                                 action_id, timestep=timestep, history=history)
         pred_delta = flow[:, :3] + flow[:, 3:6]
         target_delta = (target_kp - noisy_kp).reshape(-1, 3)
 

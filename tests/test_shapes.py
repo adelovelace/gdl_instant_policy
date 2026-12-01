@@ -202,3 +202,30 @@ def test_overfit_single_trajectory_drives_loss_down():
             first = out["loss"].item()
     assert out["loss"].item() < first / 10, (
         f"loss barely moved: {first:.4f} -> {out['loss'].item():.4f}")
+
+
+def test_inference_is_deterministic():
+    """Regression: the same observation must give the same action in eval mode.
+
+    PyG's fps() defaults to random_start=True, which resampled the scene nodes
+    on every call and made rollouts irreproducible - two calls on identical
+    input differed by ~1.0. Augmentation belongs in training, not evaluation.
+    """
+    from ip_graph.model import GraphDiffusion
+
+    torch.manual_seed(0)
+    model = GraphDiffusion(hidden_dim=64, num_heads=4, num_layers=1,
+                           scene_feat_dim=32, num_scene_nodes=8)
+    model.set_num_demos(1)
+    model.set_num_diffusion_steps(2)
+    model.eval()
+    sample = _dummy_sample(num_demos=1, num_waypoints=2)
+    a, ga = model.predict_actions(sample)
+    b, gb = model.predict_actions(sample)
+    assert np.array_equal(a, b), "eval-mode inference is not deterministic"
+    assert np.array_equal(ga, gb)
+
+    model.train()
+    c, _ = model.predict_actions(sample)
+    d, _ = model.predict_actions(sample)
+    assert not np.allclose(c, d), "training lost its fps augmentation"
