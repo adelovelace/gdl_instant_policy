@@ -19,6 +19,7 @@ Three stages, as in the paper:
   psi    action denoising         (scene/gripper -> action, action <-> action)
 """
 
+import math
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -87,6 +88,13 @@ class GraphDiffusion(nn.Module):
         self.grip_proj = nn.Linear(1, hidden_dim)
         # action: keypoint identity + diffusion timestep
         self.action_embed = nn.Embedding(NUM_GRIPPER_KEYPOINTS, hidden_dim)
+        # Which future step an action node belongs to. Without this every
+        # action node is identical - same canonical keypoints, same keypoint
+        # embedding, same relative-position edges - so the T predicted actions
+        # collapse to T copies of one action, and a per-step gripper command
+        # cannot be represented at all. Found by the overfit test, where the
+        # gripper loss would not fall below ~0.6.
+        self.action_step_embed = nn.Embedding(pred_horizon, hidden_dim)
         self.time_proj = nn.Sequential(
             nn.Linear(1, hidden_dim), nn.GELU(), nn.Linear(hidden_dim, hidden_dim)
         )
@@ -229,10 +237,13 @@ class GraphDiffusion(nn.Module):
 
         # --- psi: action denoising ------------------------------------------
         t_feat = self.time_proj(torch.full((action_pos.shape[0], 1), float(timestep), device=dev))
-        a_x = self.action_embed(
-            torch.arange(NUM_GRIPPER_KEYPOINTS, device=dev).repeat(
-                action_pos.shape[0] // NUM_GRIPPER_KEYPOINTS)
-        ) + t_feat
+        a_x = (
+            self.action_embed(
+                torch.arange(NUM_GRIPPER_KEYPOINTS, device=dev).repeat(
+                    action_pos.shape[0] // NUM_GRIPPER_KEYPOINTS))
+            + self.action_step_embed(action_id.clamp(max=self.pred_horizon - 1))
+            + t_feat
+        )
         pei, pea = {}, {}
         for et, a, b, r in (
             (("gripper", "act", "action"), gp, action_pos, None),
@@ -297,9 +308,88 @@ class GraphDiffusion(nn.Module):
 
     # --- training ------------------------------------------------------------
 
-    def forward(self, batch) -> Tensor:  # type: ignore[override]
-        """Training step: predict flow, score it against the ground-truth flow."""
-        raise NotImplementedError("roadmap Day 3: training loop (train.py)")
+    def encode_demos(self, demos: List[dict], device) -> List[Dict[str, Tensor]]:
+        """Encode every demonstration waypoint into a local graph."""
+        out = []
+        for demo in demos[: self._num_demos]:
+            for pcd, grip in zip(demo["obs"], demo["grips"]):
+                out.append(self._encode_local(
+                    torch.as_tensor(np.asarray(pcd), dtype=torch.float32, device=device),
+                    float(np.asarray(grip).reshape(-1)[0]),
+                ))
+        return out
+
+    def compute_loss(
+        self,
+        full_sample: dict,
+        gt_actions: Tensor,
+        gt_grips: Optional[Tensor] = None,
+        timestep: Optional[float] = None,
+        generator: Optional[torch.Generator] = None,
+        grip_weight: float = 1.0,
+    ) -> Dict[str, Tensor]:
+        """Flow-matching loss against the ground-truth action trajectory.
+
+        The target is the *denoising direction*: where each noisy action
+        keypoint has to move to land on the ground-truth one. This matches what
+        inference does - predict a per-keypoint displacement, then project onto
+        SE(3) by SVD - so the objective trains exactly the quantity that is
+        used at rollout time.
+
+        Args:
+            full_sample: as for predict_actions.
+            gt_actions: [T, 4, 4] ground-truth relative EE transforms.
+            gt_grips: [T] in {-1, +1}, or None to skip the gripper term.
+            timestep: fixed noise level in [0, 1]; None samples one uniformly,
+                which is what training should do (the model must denoise from
+                any level, not one).
+        """
+        from ip_graph.diffusion import random_se3, transform_points
+        from ip_graph.graphs import GRIPPER_KEYPOINTS
+
+        dev = torch.device(self.device_str)
+        live = full_sample["live"]
+        live_pcd = torch.as_tensor(np.asarray(live["obs"][0]), dtype=torch.float32, device=dev)
+        live_grip = float(np.asarray(live["grips"][0]).reshape(-1)[0])
+        demos = self.encode_demos(full_sample["demos"], dev)
+
+        T = gt_actions.shape[0]
+        kp = GRIPPER_KEYPOINTS.to(dev)
+        target_kp = transform_points(gt_actions, kp.unsqueeze(0).expand(T, -1, -1))
+
+        if timestep is None:
+            timestep = float(torch.rand(1, generator=generator).item())
+        # Noise scales with the timestep: at t=0 the action is already correct,
+        # at t=1 it is maximally corrupted.
+        noise = random_se3(T, max_angle=math.pi * timestep,
+                           max_translation=0.1 * timestep, device=dev)
+        noisy_kp = transform_points(noise, target_kp)
+
+        action_pos = noisy_kp.reshape(-1, 3)
+        action_id = torch.arange(T, device=dev).repeat_interleave(kp.shape[0])
+
+        flow = self.denoise_step(live_pcd, live_grip, demos, action_pos,
+                                 action_id, timestep=timestep)
+        pred_delta = flow[:, :3] + flow[:, 3:6]
+        target_delta = (target_kp - noisy_kp).reshape(-1, 3)
+
+        flow_loss = torch.nn.functional.mse_loss(pred_delta, target_delta)
+        losses = {"flow": flow_loss}
+
+        if gt_grips is not None:
+            grip_logit = flow[:, 6].view(T, kp.shape[0]).mean(dim=1)
+            losses["grip"] = torch.nn.functional.mse_loss(
+                grip_logit, gt_grips.to(dev).float())
+        # Equal weighting. At 0.1 the gripper term's gradient was too small to
+        # learn the +-1 targets in any reasonable number of steps, while the
+        # flow term converged in ~20 - measured in the overfit run, not guessed.
+        losses["loss"] = losses["flow"] + grip_weight * losses.get(
+            "grip", torch.zeros((), device=dev))
+        return losses
+
+    def forward(self, full_sample: dict, gt_actions: Tensor,
+                gt_grips: Optional[Tensor] = None, **kwargs):  # type: ignore[override]
+        return self.compute_loss(full_sample, gt_actions, gt_grips, **kwargs)
 
 
 def svd_to_actions(canonical: Tensor, moved: Tensor) -> Tensor:

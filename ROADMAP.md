@@ -141,7 +141,23 @@ for running experiments).
 Environment work is done; **none of the research code is written yet.** That is
 the whole remaining risk. Days below are working days from 2026-12-02.
 
-### Day 2 — Repo, environment, model skeleton
+### Day 2 — DONE (2026-12-01/02)
+- [x] Repo, pinned environments, torch+PyG in the sim image
+- [x] Encoders, graph construction, sigma/phi/psi, SE(3) diffusion (139 M params)
+- [x] `radius` row/col fixed at source and verified empirically
+- [x] Shape + invariant tests (10 passing) and single-trajectory overfit
+
+Overfit result: loss 1.0996 -> 0.00037 (fixed noise level) and 1.0994 -> 0.00155
+(uniform noise levels), flow term down 99.5-99.8%. The model learns.
+
+**Bug the overfit test caught:** the T action nodes were indistinguishable -
+identical canonical keypoints, identical keypoint embedding, identical
+relative-position edges - so the network emitted T copies of one action and a
+per-step gripper command was unrepresentable. The gripper loss would not fall
+below ~0.6. Fixed with a per-step embedding (`action_step_embed`); gripper loss
+then reached 1e-4. A regression test asserts the predicted actions differ.
+
+### Day 2 (original plan) — Repo, environment, model skeleton
 - Git repo (`git init`; project is not yet under version control), cluster as a
   second remote. Pinned `torch` + `torch_geometric` env for the Mac, plus a
   cluster environment file.

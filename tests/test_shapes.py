@@ -146,3 +146,59 @@ def test_history_window_changes_the_computation():
                                history=[(pcd, 1.0), (pcd, 1.0)])
     assert a.shape == b.shape == (PRED_HORIZON * 6, 7)
     assert not torch.allclose(a, b), "history had no effect on the output"
+
+
+def test_predicted_actions_are_not_all_identical():
+    """Regression: the T action nodes must be distinguishable.
+
+    They all start at the same canonical keypoints with the same keypoint
+    embedding and the same relative-position edges, so without a per-step
+    embedding the network sees T identical nodes and emits T copies of one
+    action - and a per-step gripper command becomes unrepresentable. The
+    overfit test caught this as a gripper loss stuck near 0.6.
+    """
+    from ip_graph.model import GraphDiffusion
+
+    torch.manual_seed(0)
+    model = GraphDiffusion(hidden_dim=64, num_heads=4, num_layers=1,
+                           scene_feat_dim=32, num_scene_nodes=8)
+    model.set_num_demos(1)
+    model.set_num_diffusion_steps(2)
+    model.eval()
+    actions, _ = model.predict_actions(_dummy_sample(num_demos=1, num_waypoints=2))
+    spread = np.abs(actions - actions[0]).max()
+    assert spread > 1e-6, "all predicted actions are identical: step embedding lost"
+
+
+def test_overfit_single_trajectory_drives_loss_down():
+    """A short overfit run must reduce the loss by an order of magnitude.
+
+    Kept small so it stays a test rather than a training job; the full run is
+    scripts/overfit.py.
+    """
+    sys.path.insert(0, "/workspace/scripts")
+    from overfit import make_sample
+
+    from ip_graph.model import GraphDiffusion
+
+    torch.manual_seed(0)
+    model = GraphDiffusion(hidden_dim=64, num_heads=4, num_layers=1,
+                           scene_feat_dim=32, num_scene_nodes=8)
+    model.set_num_demos(2)
+    model.train()
+    sample, gt_actions, gt_grips = make_sample(num_waypoints=2, num_points=128)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    gen = torch.Generator().manual_seed(0)
+
+    first = None
+    for _ in range(40):
+        opt.zero_grad()
+        out = model.compute_loss(sample, gt_actions, gt_grips,
+                                 timestep=0.5, generator=gen)
+        out["loss"].backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        if first is None:
+            first = out["loss"].item()
+    assert out["loss"].item() < first / 10, (
+        f"loss barely moved: {first:.4f} -> {out['loss'].item():.4f}")
