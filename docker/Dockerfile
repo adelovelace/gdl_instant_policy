@@ -103,6 +103,10 @@ RUN python3 -m pip install --no-cache-dir \
         torch_cluster torch_scatter
 RUN python3 -m pip install --no-cache-dir "torch_geometric==2.6.1" pytest
 
+# trimesh's CollisionManager is a thin wrapper over FCL and raises without it;
+# Extension B's collision-aware pseudo-demonstrations depend on it.
+RUN python3 -m pip install --no-cache-dir python-fcl
+
 WORKDIR /workspace
 
 # Every command gets a virtual X display, which CoppeliaSim needs even headless.

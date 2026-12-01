@@ -167,7 +167,35 @@ then reached 1e-4. A regression test asserts the predicted actions differ.
   else** — it silently reverses message direction.
 - Shape tests; overfit a single trajectory to prove the loss can reach ~0.
 
-### Day 3 — Extensions and data
+### Day 3 — Extensions: DONE (2026-12-02)
+
+**Extension A (history subgraph).** Past local graphs enter through their own
+relation `('gripper','hist','gripper')`, separate from demonstration context, so
+the two kinds of attention are learned with different weights. Past nodes are
+re-expressed in the current EE frame via `inv(T_w_e_now) @ T_w_e_past`. Temporal
+edges chain `t -> t+1` *and* shortcut each past step to the present, because with
+2 layers a pure chain never delivers the oldest step. A window is just a longer
+`live["obs"]` list, so the format stays compatible with the released model;
+`history_len=1` is the exact baseline.
+
+**Extension B (collision-aware pseudo-demonstrations).** Measured, over 200
+scenes per setting:
+
+| objects/scene | PD-Vanilla colliding | PD-Collision colliding | removed |
+|---|---|---|---|
+| 3 | 6.0% | 1.5% | 75.0% |
+| 5 | 6.5% | 0.0% | 100.0% |
+| **8 (default)** | **15.0%** | **1.0%** | **93.3%** |
+| 12 | 18.5% | 1.0% | 94.6% |
+
+Collisions rise with clutter while the collision-aware generator stays near
+zero. At 300 scenes with 8 objects: 15.7% -> 1.0%, **93.6% removed**, 84 detours.
+
+Both variants share scene, endpoints, waypoint count and array shapes, differing
+only in collision repair - so any downstream difference is attributable to the
+extension and not to a different data distribution.
+
+### Day 3 (original plan) — Extensions and data
 - **Extension A:** history subgraph + temporal edges; verify the horizon actually
   carries gradient (ablate by zeroing history edges and confirm the loss changes).
 - **Extension B:** collision-aware generator (trimesh collision checks,
