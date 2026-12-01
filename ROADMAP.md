@@ -243,5 +243,5 @@ report's reproducibility section.
 - [x] ~~`git init`~~ — done, repo is `gdl_instant_policy/` (main)
 - [x] ~~Download the released weights~~ — done, see §6
 - [ ] Ask CEDIA about Apptainer / Docker access (optional now)
-- [ ] Fold the minimal `ObservationConfig` into the evaluation harness as the
-      default (noted in `eval/__init__.py`)
+- [x] ~~Fold the minimal `ObservationConfig` into the evaluation harness~~ - done,
+      `eval/obs_config.py`; `--record` added for video (off by default)
