@@ -34,8 +34,33 @@ closed-loop comparison should be.
 | | Role | Why |
 |---|---|---|
 | **Mac (Apple Silicon) + Docker** | Data generation, evaluation, analysis, write-up | Only working CoppeliaSim host. `linux/amd64` under emulation |
-| **CEDIA HPC** | GPU training only | CentOS 7, glibc 2.17, no container runtime available to this account → **cannot run CoppeliaSim**. Verified, not assumed |
+| **CEDIA HPC** | GPU training only (3x DGX A100, 8x A100 40 GB each) | CentOS 7, glibc 2.17, no container runtime available to this account → **cannot run CoppeliaSim**. Verified, not assumed |
 | Native macOS CoppeliaSim | Abandoned | Version mismatch, see §3 |
+
+### CEDIA HPC facts (hpc.cedia.edu.ec/en/infraestructura, checked 2026-12-02)
+
+| queue | max wall time |
+|---|---|
+| cpu-dev | 5 days |
+| cpu | 2 days |
+| cpu-max | 1 day |
+| **gpu-dev** | **4 days** <- use this |
+| gpu | 2 days |
+| gpu-max / multinodo / interactive | 1 day |
+
+- **Jobs can run far longer than 24 h**: `gpu-dev` allows 4 days, which is what
+  `scripts/train_all.slurm` now requests. Beyond that, CEDIA ask you to contact
+  the NOC *before* launching (noc@cedia.org.ec).
+- Hardware: 3x NVIDIA DGX A100, 8x A100 40 GB each (24 GPUs), ~768 cores and
+  ~3 TB RAM per node, 40/100 GbE.
+- Software: modules; GCC <=12, **CUDA <=12.8** (so the `cu121` pin in
+  `configs/` is fine), OpenMPI, PyTorch available.
+- Storage: `$HOME` backed up; `/work/$USER` 1 TB, persistent but not backed up;
+  `$SCRATCH` node-local and **deleted when the job ends**. Recommended flow:
+  `/work -> $SCRATCH -> processing -> /work`.
+- **No container runtime is listed** - no Singularity, Apptainer or Docker.
+  This confirms CoppeliaSim cannot run there and evaluation stays on the Mac.
+- SLURM guide: https://www.hpc.cedia.edu.ec/man/guias/slurm/
 
 ### Measured throughput (`docker/bench_sim.py`)
 
@@ -166,6 +191,23 @@ then reached 1e-4. A regression test asserts the predicted actions differ.
   **Fix the `radius` row/col ordering bug from the PDF sketch before anything
   else** — it silently reverses message direction.
 - Shape tests; overfit a single trajectory to prove the loss can reach ~0.
+
+### Datasets — GENERATED (2026-12-02)
+
+`data/pd/` (gitignored), 4000 pseudo-tasks x 3 trajectories = 12,000 each,
+76 MB per variant, 124 s to generate (31 ms/task).
+
+| | PD-Vanilla | PD-Collision |
+|---|---|---|
+| trajectories with any collision | 1651/12000 (**13.8%**) | 179/12000 (**1.5%**) |
+| mean colliding waypoints | 3.2% | 0.2% |
+| detours inserted | 0 | 2404 |
+
+**Extension B removes 89.2% of colliding trajectories at scale.**
+
+Split: 3600 train / 400 val tasks, disjoint by scene. 4000 was chosen over the
+40-task dev set because 36 training scenes seen ~2,200 times would have had all
+four variants memorising identically, making the comparison noise.
 
 ### Day 3 — Extensions: DONE (2026-12-02)
 

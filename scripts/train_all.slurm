@@ -5,12 +5,19 @@
 #
 # Every variant gets the SAME --steps. That is the whole point: a comparison
 # between variants trained for different budgets measures the budget.
+#
+# Queue limits (hpc.cedia.edu.ec/en/infraestructura, checked 2026-12-02):
+#   cpu-dev 5d | cpu 2d | cpu-max 1d | gpu-dev 4d | gpu 2d | gpu-max 1d
+# gpu-dev gives the longest GPU wall time at 4 days. Hardware is 3x DGX A100
+# with 8x A100 40 GB each, so the array's 4 tasks fit on one node. If a run
+# needs more than 4 days, CEDIA ask you to contact the NOC *before* launching.
 #SBATCH --job-name=ip-train
 #SBATCH --array=0-3
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
-#SBATCH --time=24:00:00
+#SBATCH --partition=gpu-dev
+#SBATCH --time=4-00:00:00
 #SBATCH --output=logs/train_%A_%a.out
 #SBATCH --error=logs/train_%A_%a.err
 
