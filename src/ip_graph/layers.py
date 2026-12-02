@@ -10,7 +10,7 @@ node features. For a manipulation policy that is the difference between "there
 is a handle somewhere" and "the handle is 3 cm to my left".
 """
 
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import torch
 import torch.nn as nn
@@ -82,7 +82,22 @@ class HeteroTransformerStack(nn.Module):
         x_dict: Dict[str, Tensor],
         edge_index_dict: Dict[EdgeType, Tensor],
         edge_attr_dict: Dict[EdgeType, Tensor],
+        capture: Optional[Dict[EdgeType, list]] = None,
+        drop_edge_types: Optional[Set[EdgeType]] = None,
     ) -> Dict[str, Tensor]:
+        """Run the stack.
+
+        Args:
+            capture: if given, per-edge-type attention is appended here as
+                (edge_index, alpha) for each layer. Used to show *where* the
+                model looks - in particular whether the history relation
+                carries weight, which is the evidence that Extension A does
+                something rather than merely existing.
+            drop_edge_types: relations to remove at inference. Ablating an
+                edge type on a trained model and watching performance fall is
+                how we demonstrate the graph structure is load-bearing,
+                without training another model.
+        """
         # Only pass edge types that are actually present and non-empty:
         # HeteroConv silently drops a node type that receives no messages,
         # which would make it vanish from the output dict.
@@ -90,9 +105,26 @@ class HeteroTransformerStack(nn.Module):
             present = {
                 et: ei for et, ei in edge_index_dict.items()
                 if et in conv.convs and ei.numel() > 0
+                and not (drop_edge_types and et in drop_edge_types)
             }
             attrs = {et: edge_attr_dict[et] for et in present}
-            out = conv(x_dict, present, edge_attr_dict=attrs)
+            if capture is None:
+                out = conv(x_dict, present, edge_attr_dict=attrs)
+            else:
+                # HeteroConv hides the per-relation attention, so when
+                # capturing we drive each TransformerConv directly and sum
+                # their outputs per destination node type - which is exactly
+                # what HeteroConv(aggr="sum") does.
+                out = {}
+                for et, ei in present.items():
+                    src_t, _, dst_t = et
+                    res = conv.convs[et](
+                        (x_dict[src_t], x_dict[dst_t]), ei,
+                        edge_attr=attrs[et], return_attention_weights=True)
+                    msg, (att_index, alpha) = res
+                    capture.setdefault(et, []).append(
+                        (att_index.detach().cpu(), alpha.detach().cpu()))
+                    out[dst_t] = msg if dst_t not in out else out[dst_t] + msg
             new_x = {}
             for nt, x in x_dict.items():
                 h = out.get(nt)

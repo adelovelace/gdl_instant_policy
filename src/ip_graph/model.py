@@ -213,8 +213,16 @@ class GraphDiffusion(nn.Module):
         action_id: Tensor,
         timestep: float,
         history: Optional[List[Tuple[Tensor, float]]] = None,
+        capture: Optional[Dict[str, dict]] = None,
+        drop_edge_types: Optional[set] = None,
     ) -> Tensor:
-        """One pass of sigma -> phi -> psi. Returns per-action-node flow [n, 7]."""
+        """One pass of sigma -> phi -> psi. Returns per-action-node flow [n, 7].
+
+        Args:
+            capture: dict to receive attention weights, keyed by stage
+                ("sigma"/"phi"/"psi"); see HeteroTransformerStack.forward.
+            drop_edge_types: relations to disable, for inference-time ablation.
+        """
         dev = live_pcd.device
         live = self._encode_local(live_pcd, live_grip)
 
@@ -228,7 +236,9 @@ class GraphDiffusion(nn.Module):
             (("gripper", "to", "gripper"), gp, gp, None),
         ):
             ei[et], ea[et] = self._edges(a, b, r, dense=(r is None))
-        x = self.sigma(x, ei, ea)
+        x = self.sigma(x, ei, ea,
+                       capture=None if capture is None else capture.setdefault("sigma", {}),
+                       drop_edge_types=drop_edge_types)
 
         # --- phi: demonstration context -------------------------------------
         # Demo waypoint grippers and scene nodes are extra source nodes that
@@ -291,7 +301,9 @@ class GraphDiffusion(nn.Module):
             ctx_ea[("gripper", "hist", "gripper")] = edge_attr_from_positions(
                 all_g_p, all_g_p, e_hist, self.num_frequencies)
 
-        phi_x = self.phi({"scene": all_s_x, "gripper": all_g_x}, ctx_ei, ctx_ea)
+        phi_x = self.phi({"scene": all_s_x, "gripper": all_g_x}, ctx_ei, ctx_ea,
+                         capture=None if capture is None else capture.setdefault("phi", {}),
+                         drop_edge_types=drop_edge_types)
         x = {"scene": phi_x["scene"][: sp.shape[0]], "gripper": phi_x["gripper"][:n_cur_g]}
 
         # --- psi: action denoising ------------------------------------------
@@ -310,13 +322,18 @@ class GraphDiffusion(nn.Module):
             (("action", "act", "action"), action_pos, action_pos, None),
         ):
             pei[et], pea[et] = self._edges(a, b, r, dense=(r is None))
-        out = self.psi({"scene": x["scene"], "gripper": x["gripper"], "action": a_x}, pei, pea)
+        out = self.psi({"scene": x["scene"], "gripper": x["gripper"], "action": a_x},
+                       pei, pea,
+                       capture=None if capture is None else capture.setdefault("psi", {}),
+                       drop_edge_types=drop_edge_types)
         return self.flow_head(out["action"])
 
     # --- inference -----------------------------------------------------------
 
     @torch.no_grad()
-    def predict_actions(self, full_sample: dict) -> Tuple[np.ndarray, np.ndarray]:
+    def predict_actions(self, full_sample: dict, capture: Optional[Dict] = None,
+                        drop_edge_types: Optional[set] = None
+                        ) -> Tuple[np.ndarray, np.ndarray]:
         """Denoise a trajectory of end-effector actions.
 
         Returns:
@@ -349,7 +366,7 @@ class GraphDiffusion(nn.Module):
             flow = self.denoise_step(
                 live_pcd, live_grip, demos, action_pos, action_id,
                 timestep=float(t) / self.scheduler.num_train_steps,
-                history=history,
+                history=history, capture=capture, drop_edge_types=drop_edge_types,
             )
             # Translation and rotation components are decoupled; both act on
             # keypoint positions, the SVD turns them back into one transform.
@@ -412,6 +429,14 @@ class GraphDiffusion(nn.Module):
         from ip_graph.graphs import GRIPPER_KEYPOINTS
 
         dev = torch.device(self.device_str)
+        # Ground truth arrives from the dataset as CPU tensors while the model's
+        # own constants live on the device. Moving them here rather than at the
+        # call site means every caller - train.py, evaluate(), a notebook -
+        # gets it right. CPU-only tests cannot catch this class of bug, so it
+        # has to be handled where the tensors enter the model.
+        gt_actions = torch.as_tensor(gt_actions, dtype=torch.float32, device=dev)
+        if gt_grips is not None:
+            gt_grips = torch.as_tensor(gt_grips, dtype=torch.float32, device=dev)
         live = full_sample["live"]
         from ip_graph.history import from_live_obs
 
@@ -444,8 +469,7 @@ class GraphDiffusion(nn.Module):
 
         if gt_grips is not None:
             grip_logit = flow[:, 6].view(T, kp.shape[0]).mean(dim=1)
-            losses["grip"] = torch.nn.functional.mse_loss(
-                grip_logit, gt_grips.to(dev).float())
+            losses["grip"] = torch.nn.functional.mse_loss(grip_logit, gt_grips)
         # Equal weighting. At 0.1 the gripper term's gradient was too small to
         # learn the +-1 targets in any reasonable number of steps, while the
         # flow term converged in ~20 - measured in the overfit run, not guessed.

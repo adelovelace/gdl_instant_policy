@@ -23,6 +23,8 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
+
 DEFAULT_TASKS = ["lamp_on", "open_microwave", "press_switch", "push_button"]
 
 
@@ -36,7 +38,13 @@ def parse_args(argv=None):
                    help="max steps per rollout before counting it a failure")
     p.add_argument("--policy", default="random",
                    help="policy name; 'random'/'zero' until the model exists")
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=0,
+                   help="base seed. Rollout i uses seed+i for BOTH the policy "
+                        "and the environment, so every variant faces the same "
+                        "episodes - a paired comparison, which at 50 rollouts "
+                        "has far more power than independent samples.")
+    p.add_argument("--no-collisions", action="store_true",
+                   help="skip collision tracking (it costs a few checks/step)")
     p.add_argument("--action-mode", default="joint_velocity",
                    choices=["joint_velocity", "ee_pose_ik"],
                    help="joint_velocity suits the placeholder policies; "
@@ -75,6 +83,7 @@ def main(argv=None) -> int:
     from rlbench.environment import Environment
     from rlbench.utils import name_to_task_class
 
+    from eval.collisions import CollisionTracker
     from eval.metrics import format_rate, wilson_interval
     from eval.obs_config import describe, make_obs_config
     from eval.policies import build_policy
@@ -106,6 +115,10 @@ def main(argv=None) -> int:
     launch_s = time.time() - t_launch
 
     action_shape = env.action_shape[0] if hasattr(env.action_shape, "__len__") else env.action_shape
+    tracker = None if args.no_collisions else CollisionTracker(env)
+    if tracker is not None and not tracker.available:
+        print("  (collision tracking unavailable on this environment)")
+        tracker = None
     results = {}
     step_times = []
     t_start = time.time()
@@ -125,8 +138,14 @@ def main(argv=None) -> int:
             errors = 0
             print(f"\n{task_name}:")
 
+            arm_collisions, grip_contacts, coll_rows = 0, 0, []
             for i in range(args.rollouts):
                 policy = build_policy(args.policy, action_shape, seed=args.seed + i)
+                # Seed the environment too, not just the policy. RLBench draws
+                # object placements from numpy's global RNG, so fixing it here
+                # makes rollout i identical across every variant and turns the
+                # comparison into a paired one.
+                np.random.seed(args.seed + i)
                 try:
                     descriptions, obs = task.reset()
                 except Exception as exc:
@@ -135,6 +154,9 @@ def main(argv=None) -> int:
                     continue
                 policy.reset()
                 attempted += 1
+                if tracker is not None:
+                    tracker.reset()
+                    tracker.refresh_objects()  # handles are rebuilt each reset
 
                 # Record the first N, and optionally any failure. Whether a
                 # rollout fails is only known at the end, so when
@@ -160,6 +182,8 @@ def main(argv=None) -> int:
                         errors += 1
                         break
                     step_times.append(time.time() - t0)
+                    if tracker is not None:
+                        tracker.step()
                     if rec is not None:
                         rec.add(obs)
                     if reward is not None and reward > 0:
@@ -168,6 +192,12 @@ def main(argv=None) -> int:
                         break
 
                 successes += int(success)
+                if tracker is not None:
+                    cs = tracker.summary()
+                    arm_collisions += cs["arm_collision_steps"]
+                    grip_contacts += cs["gripper_contact_steps"]
+                    coll_rows.append({"rollout": i, "success": success, **{
+                        k: v for k, v in cs.items() if k != "arm_collision_objects"}})
 
                 if rec is not None and len(rec):
                     keep = i < args.record_n or (args.record_failures and not success)
@@ -187,13 +217,28 @@ def main(argv=None) -> int:
                     print()
 
             lo, hi = wilson_interval(successes, attempted)
-            results[task_name] = {
+            entry = {
                 "successes": successes, "attempted": attempted, "errors": errors,
                 "success_rate": successes / attempted if attempted else None,
                 "wilson95": [lo, hi],
             }
+            if tracker is not None and attempted:
+                sampled = sum(r["steps_sampled"] for r in coll_rows) or 1
+                entry.update({
+                    "arm_collision_steps": arm_collisions,
+                    "arm_collision_rate": arm_collisions / sampled,
+                    "arm_collision_rollouts": sum(
+                        1 for r in coll_rows if r["arm_collision_steps"] > 0),
+                    "gripper_contact_rate": grip_contacts / sampled,
+                    "per_rollout": coll_rows,
+                })
+            results[task_name] = entry
             print(f"\n  {format_rate(successes, attempted)}"
                   + (f"   ({errors} step/reset errors)" if errors else ""))
+            if tracker is not None and attempted:
+                print(f"  arm collisions: {entry['arm_collision_rollouts']}/{attempted}"
+                      f" rollouts, {100*entry['arm_collision_rate']:.1f}% of steps"
+                      f"   (gripper contact {100*entry['gripper_contact_rate']:.1f}%)")
     finally:
         env.shutdown()
 

@@ -21,7 +21,9 @@ evaluation in the container under 3.8, and a state_dict crosses that boundary.
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -29,6 +31,89 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
+
+def init_wandb(args, cfg, model_cfg, n_params):
+    """Optional Weights & Biases logging.
+
+    Enabled by --wandb or by a wandb.json next to train.py. The file matters:
+    a job already queued cannot be given new CLI flags or env vars, but each
+    variant starts a fresh process that re-reads this file, so logging can be
+    switched on mid-run.
+
+    Falls back to offline mode when no credentials exist for the host, so
+    metrics are still captured and can be pushed later with `wandb sync`.
+    Every failure path is swallowed: a metrics service must never be able to
+    kill a training run.
+    """
+    conf = {}
+    cfg_file = Path(__file__).parent / "wandb.json"
+    if cfg_file.exists():
+        try:
+            conf = json.loads(cfg_file.read_text())
+        except Exception:
+            conf = {}
+    if not args.wandb and not conf.get("enabled"):
+        return None
+    try:
+        import wandb
+    except ImportError:
+        print("wandb requested but not installed; continuing without it", file=sys.stderr)
+        return None
+
+    base_url = conf.get("base_url") or os.environ.get("WANDB_BASE_URL")
+    if base_url:
+        os.environ["WANDB_BASE_URL"] = base_url
+        host = base_url.split("//", 1)[-1].split("/", 1)[0]
+    else:
+        # Default W&B backend. Without this the host was "" and the netrc
+        # check below was skipped entirely, so a perfectly good credential was
+        # ignored and every run silently went offline.
+        host = "api.wandb.ai"
+
+    # Online only if a credential for this host actually exists, otherwise
+    # wandb.init() blocks waiting for a login that will never come in a batch
+    # job.
+    have_key = bool(os.environ.get("WANDB_API_KEY"))
+    if not have_key:
+        try:
+            have_key = host in (Path.home() / ".netrc").read_text()
+        except OSError:
+            have_key = False
+    mode = "online" if have_key else "offline"
+
+    # wandb writes its run directory and lock files here. Left on NFS it can
+    # block indefinitely on file locking - which is exactly how the first
+    # attempt hung with an empty log and an idle GPU. Node-local scratch is
+    # both faster and lock-safe.
+    os.environ.setdefault(
+        "WANDB_DIR", os.environ.get("SCRATCH") or tempfile.gettempdir())
+
+    try:
+        # Hard timeout: a metrics service must never be able to stall training.
+        settings = wandb.Settings(init_timeout=90, start_method="thread")
+        run = wandb.init(
+            settings=settings,
+            project=conf.get("project", "instant-policy-gdl"),
+            entity=conf.get("entity") or None,
+            name=f"{args.variant}-{os.environ.get('SLURM_JOB_ID', 'local')}",
+            group=conf.get("group", "four-variant-study"),
+            job_type=args.variant,
+            mode=mode,
+            resume="allow",
+            config={**model_cfg, "variant": args.variant, "dataset": args.data,
+                    "steps": args.steps, "batch": args.batch, "lr": args.lr,
+                    "num_demos": args.num_demos, "params_M": round(n_params / 1e6, 1),
+                    "history_len": cfg["history_len"], "seed": args.seed},
+        )
+        print(f"wandb: {mode} run '{run.name}'"
+              + (f" -> {run.url}" if mode == "online" else
+                 " (offline; push later with `wandb sync`)"))
+        return run
+    except Exception as exc:  # noqa: BLE001
+        print(f"wandb init failed ({type(exc).__name__}); continuing without it",
+              file=sys.stderr)
+        return None
+
 
 VARIANTS = {
     "baseline":  {"history_len": 1, "dataset": "vanilla"},
@@ -64,6 +149,8 @@ def parse_args(argv=None):
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", default=None)
+    p.add_argument("--wandb", action="store_true",
+                   help="log to Weights & Biases (also enabled by wandb.json)")
     p.add_argument("--amp", action="store_true", help="bf16 autocast (GPU only)")
     return p.parse_args(argv)
 
@@ -133,13 +220,41 @@ def main(argv=None) -> int:
 
     out_dir = Path(args.out) / args.variant
     out_dir.mkdir(parents=True, exist_ok=True)
-    log_path = out_dir / "log.jsonl"
+
+    # Metrics are mirrored to a second, durable location. On the cluster --out
+    # points at node-local scratch (checkpoints are 1.5 GB; writing those to
+    # NFS every save would stall training), but scratch is DELETED when the job
+    # ends - so a run that dies mid-variant would take its loss curve with it.
+    # The log is a few KB, so writing it to both places costs nothing.
+    log_paths = [out_dir / "log.jsonl"]
+    durable = Path("checkpoints") / args.variant / "log.jsonl"
+    if durable.resolve() != (out_dir / "log.jsonl").resolve():
+        durable.parent.mkdir(parents=True, exist_ok=True)
+        log_paths.append(durable)
+
+    def log_metrics(record: dict) -> None:
+        line = json.dumps(record) + "\n"
+        for path in log_paths:
+            try:
+                with path.open("a") as f:
+                    f.write(line)
+            except OSError:
+                pass  # a stalled mirror must never kill a training run
+        if wb is not None:
+            try:
+                wb.log({k: v for k, v in record.items() if k != "step"},
+                       step=record["step"])
+            except Exception:
+                pass  # same rule for the metrics service
 
     n_params = sum(p.numel() for p in model.parameters())
     print(f"variant {args.variant}  history_len={history_len}  data={args.data}")
     print(f"tasks: {len(train_set)} train / {len(val_set)} val")
     print(f"model: {n_params/1e6:.1f} M params on {args.device}")
-    print(f"steps: {args.steps}  batch: {args.batch}  lr: {args.lr}")
+    print(f"steps: {args.steps}  batch: {args.batch}  lr: {args.lr}", flush=True)
+    # After the header on purpose: if W&B stalls, the log already shows how far
+    # startup got instead of being empty.
+    wb = init_wandb(args, cfg, model_cfg, n_params)
 
     use_amp = args.amp and args.device.startswith("cuda")
     t0 = time.time()
@@ -171,17 +286,14 @@ def main(argv=None) -> int:
             print(f"  step {step:6d}/{args.steps}  loss {mean:.4f}"
                   f"  |g| {float(grad_norm):.2f}  lr {sched.get_last_lr()[0]:.2e}"
                   f"  {rate:.2f} it/s  eta {eta:.0f}m", flush=True)
-            with log_path.open("a") as f:
-                f.write(json.dumps({"step": step, "train_loss": mean,
-                                    "lr": sched.get_last_lr()[0]}) + "\n")
+            log_metrics({"step": step, "train_loss": mean,
+                         "lr": sched.get_last_lr()[0]})
 
         if step % args.val_every == 0 or step == args.steps:
             val = evaluate(model, val_set, args.val_batches)
             print(f"  [val] step {step}  loss {val['loss']:.4f}"
                   f"  flow {val['flow']:.4f}  grip {val['grip']:.4f}", flush=True)
-            with log_path.open("a") as f:
-                f.write(json.dumps({"step": step, **{f"val_{k}": v
-                                                     for k, v in val.items()}}) + "\n")
+            log_metrics({"step": step, **{f"val_{k}": v for k, v in val.items()}})
 
         if step % args.save_every == 0 or step == args.steps:
             torch.save({"state_dict": model.state_dict(),
@@ -191,6 +303,11 @@ def main(argv=None) -> int:
                         "num_demos": args.num_demos},
                        out_dir / "model.pt")
 
+    if wb is not None:
+        try:
+            wb.finish()
+        except Exception:
+            pass
     print(f"\ndone in {(time.time()-t0)/60:.1f} min -> {out_dir/'model.pt'}")
     return 0
 

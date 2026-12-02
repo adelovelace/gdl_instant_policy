@@ -229,3 +229,25 @@ def test_inference_is_deterministic():
     c, _ = model.predict_actions(sample)
     d, _ = model.predict_actions(sample)
     assert not np.allclose(c, d), "training lost its fps augmentation"
+
+
+def test_compute_loss_accepts_cpu_ground_truth_on_any_device():
+    """Regression: ground truth arrives on CPU while model constants are on the
+    model's device. On CUDA this raised
+    'Expected all tensors to be on the same device' at step 1 of the first GPU
+    run - invisible to CPU-only tests, so the conversion is asserted here
+    instead: compute_loss must accept numpy and CPU tensors unchanged.
+    """
+    from ip_graph.model import GraphDiffusion
+
+    torch.manual_seed(0)
+    model = GraphDiffusion(hidden_dim=64, num_heads=4, num_layers=1,
+                           scene_feat_dim=32, num_scene_nodes=8)
+    model.set_num_demos(1)
+    sample = _dummy_sample(num_demos=1, num_waypoints=2)
+    gt_np = np.stack([np.eye(4, dtype=np.float32)] * PRED_HORIZON)
+    grips_np = np.ones(PRED_HORIZON, dtype=np.float32)
+    for actions, grips in ((gt_np, grips_np),
+                           (torch.tensor(gt_np), torch.tensor(grips_np))):
+        out = model.compute_loss(sample, actions, grips, timestep=0.5)
+        assert torch.isfinite(out["loss"]), "loss is not finite"

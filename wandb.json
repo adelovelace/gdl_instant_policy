@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "entity": "uni-usi",
+  "project": "instant-policy-gdl",
+  "group": "four-variant-study",
+  "_note": "No base_url: forge.coreweave.com/wandb is the CoreWeave-hosted UI for this account, but the API backend is still api.wandb.ai, which ~/.netrc already authenticates against. Setting base_url to the UI host makes wandb fail with 'api_key not configured'."
+}
