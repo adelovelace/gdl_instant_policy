@@ -282,8 +282,23 @@ only for the authors' pickled `model.pt`.
 - Watch losses descend before committing the full run.
 
 ### Day 5 — Evaluation (Mac, Docker)
-- 4 tasks (Turn lamp on, Open microwave, Flip switch, Push button) × 50 rollouts
-  per checkpoint, minimal `ObservationConfig`, parallel workers.
+- **6 tasks x 50 paired rollouts** per checkpoint. Two groups on purpose:
+  - *Markovian* (lamp_on, open_microwave, press_switch, push_button):
+    single-stage, the current frame largely determines the action.
+  - *History-dependent* (put_rubbish_in_bin, phone_on_base): multi-stage
+    pick-and-place where the right action depends on what already happened and
+    the object is often occluded by the gripper. **Extension A can only help
+    where a single frame is ambiguous**, so evaluating on Markovian tasks alone
+    would understate it rather than test it.
+  All six appear in the paper's Table 1, so results sit beside its "PD only"
+  column (lamp_on 0.42, open_microwave 0.23, push_button 0.60, flip switch 0.40,
+  put_rubbish_in_bin 0.97, phone_on_base 0.98 - reference only: those are
+  2.5M steps against this project's 50k, about 2%).
+- Rollouts are **paired**: rollout i seeds the environment as well as the
+  policy, so every variant faces identical episodes. At this sample size a
+  paired test is what makes a few-point difference detectable.
+- Per-rollout **arm-collision counts** alongside success rate, since Extension
+  B's claim is about behaviour, not just dataset statistics.
 - Evaluate the released weights too, as a reference point.
 - Offline metrics as a *supplement* now, not a fallback: held-out
   pseudo-demonstration validation loss (cf. paper Fig. 6), collision and stall
@@ -329,7 +344,8 @@ From the appendices, for implementation:
 | ~~No evaluation platform~~ | **Resolved** | Mac + Docker, verified and benchmarked |
 | **Research code unstarted** | **Now the top risk** | Days 2–3 are the critical path; cut to Baseline vs Full if they slip |
 | Training budget ≪ paper's 2.5M steps | Open | One fixed budget for all variants; state the deviation; released weights as reference |
-| Extensions may not help at a small step budget | Open | A negative result is reportable **if** the comparison is fair and intervals are shown |
+| Extensions may not help at a small step budget | Open | A negative result is reportable **if** the comparison is fair and intervals are shown. Attention on the `hist` relation and inference-time edge ablation give evidence the mechanism is used even if success rate does not move |
+| Statistical power | Open | 6 tasks x 50 paired rollouts = 300 pairs, which resolves roughly 8-10 percentage points. Raise `--rollouts` if a difference looks real but not significant |
 | 50 rollouts → wide intervals | Open | Wilson intervals; evaluation is cheap enough to raise the count if a result is marginal |
 | Mac ≠ cluster numbers | Open | Report all training results from the cluster only |
 | CEDIA container runtime | **Downgraded to nice-to-have** | Would allow parallel evaluation on the cluster; no longer blocking |

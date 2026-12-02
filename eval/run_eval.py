@@ -25,13 +25,39 @@ from pathlib import Path
 
 import numpy as np
 
-DEFAULT_TASKS = ["lamp_on", "open_microwave", "press_switch", "push_button"]
+# Two groups, on purpose.
+#
+# MARKOVIAN_TASKS are single-stage: the current point cloud largely determines
+# the right action. These are the original four, and all appear in the paper's
+# Table 1, so results can be put beside its "PD only" column.
+#
+# HISTORY_TASKS are multi-stage pick-and-place: the correct action depends on
+# what has already happened (approach / grasped / transporting / releasing),
+# and the object is often occluded by the gripper mid-task. Extension A can
+# only help where a single frame is ambiguous, so evaluating solely on
+# Markovian tasks would understate it rather than test it. These are also in
+# the paper's Table 1.
+MARKOVIAN_TASKS = ["lamp_on", "open_microwave", "press_switch", "push_button"]
+HISTORY_TASKS = ["put_rubbish_in_bin", "phone_on_base"]
+DEFAULT_TASKS = MARKOVIAN_TASKS + HISTORY_TASKS
+
+# Paper Table 1, "PD only" column (2.5M steps) - reference, NOT a target: this
+# project trains to 50k steps, about 2% of that.
+PAPER_PD_ONLY = {
+    "lamp_on": 0.42, "open_microwave": 0.23, "push_button": 0.60,
+    "press_switch": 0.40,          # paper lists this as "Flip switch"
+    "put_rubbish_in_bin": 0.97, "phone_on_base": 0.98,
+}
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--tasks", nargs="+", default=DEFAULT_TASKS,
-                   help="RLBench task names, snake_case (default: the 4 roadmap tasks)")
+                   help="RLBench task names, snake_case. Default: 4 Markovian "
+                        "+ 2 multi-stage tasks (the latter give Extension A a "
+                        "fair test). Use --markovian-only for the original 4.")
+    p.add_argument("--markovian-only", action="store_true",
+                   help="evaluate only the 4 single-stage tasks")
     p.add_argument("--rollouts", type=int, default=50,
                    help="rollouts per task (default 50, as in the roadmap)")
     p.add_argument("--episode-length", type=int, default=100,
@@ -89,6 +115,8 @@ def main(argv=None) -> int:
     from eval.policies import build_policy
     from eval.recording import Recorder
 
+    if args.markovian_only:
+        args.tasks = MARKOVIAN_TASKS
     tag = args.tag or time.strftime("%Y%m%d-%H%M%S")
     out_dir = Path(args.out) / tag
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -232,8 +260,14 @@ def main(argv=None) -> int:
                     "gripper_contact_rate": grip_contacts / sampled,
                     "per_rollout": coll_rows,
                 })
+            if task_name in PAPER_PD_ONLY:
+                entry["paper_pd_only"] = PAPER_PD_ONLY[task_name]
+            entry["task_group"] = ("history" if task_name in HISTORY_TASKS
+                                   else "markovian")
             results[task_name] = entry
             print(f"\n  {format_rate(successes, attempted)}"
+                  + (f"   [paper PD-only: {PAPER_PD_ONLY[task_name]:.2f} @2.5M steps]"
+                     if task_name in PAPER_PD_ONLY else "")
                   + (f"   ({errors} step/reset errors)" if errors else ""))
             if tracker is not None and attempted:
                 print(f"  arm collisions: {entry['arm_collision_rollouts']}/{attempted}"
