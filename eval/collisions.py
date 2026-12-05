@@ -32,6 +32,7 @@ class CollisionTracker:
         self.exclude = set(exclude_names or [])
         self.available = self._robot is not None and self._scene is not None
         self._shapes: List = []
+        self._radii: List[float] = []
         self.reset()
 
     def refresh_objects(self) -> int:
@@ -48,13 +49,45 @@ class CollisionTracker:
                 if not isinstance(obj, Shape):
                     continue
                 try:
-                    if not obj.is_collidable() or obj.get_name() in self.exclude:
+                    if obj.get_name() in self.exclude:
                         continue
                 except Exception:
                     continue
+                # Do NOT filter on is_collidable(). RLBench leaves that flag
+                # off on its task shapes - measured: all three push_button
+                # shapes report collidable=0 - so requiring it excluded every
+                # object and made every collision metric structurally zero no
+                # matter how the policy behaved.
+                #
+                # CoppeliaSim's collision queries only report hits for shapes
+                # whose collidable flag is set, so it is set here. That flag
+                # governs collision *detection*; dynamics response is the
+                # separate "respondable" property, which is untouched - so
+                # enabling it instruments the scene without altering the
+                # physics being measured. Handles are rebuilt on every reset,
+                # which is why this runs from refresh_objects().
+                try:
+                    obj.set_collidable(True)
+                except Exception:
+                    pass
                 self._shapes.append(obj)
         except Exception:
             self._shapes = []
+        # Cache each shape's radius once. Shapes move between steps so their
+        # positions must be re-read, but their size does not change, and
+        # get_bounding_box is a simulator round-trip worth paying only once.
+        self._radii = []
+        for obj in self._shapes:
+            r = 0.0
+            try:
+                bb = obj.get_bounding_box()  # [xmin,xmax,ymin,ymax,zmin,zmax]
+                import numpy as _np
+
+                half = _np.array([bb[1] - bb[0], bb[3] - bb[2], bb[5] - bb[4]]) / 2.0
+                r = float(_np.linalg.norm(half))
+            except Exception:
+                r = 0.0
+            self._radii.append(r)
         return len(self._shapes)
 
     def reset(self) -> None:
@@ -62,12 +95,21 @@ class CollisionTracker:
         self.gripper_steps = 0
         self.steps = 0
         self.arm_objects: Dict[str, int] = {}
+        # Progress metric. Binary task success is all-or-nothing, so when a
+        # policy approaches the right object but never completes the task,
+        # every variant scores 0 and the comparison carries no information.
+        # The closest the gripper ever gets to a task object is a graded signal
+        # that separates "moved toward the object" from "wandered off", which
+        # is what distinguishes the variants at this training budget.
+        self.min_distance = float("inf")
+        self.closest_object = None
 
     def step(self) -> None:
         """Sample collisions for the current simulator state."""
         if not self.available or not self._shapes:
             return
         self.steps += 1
+        self._sample_distance()
         arm_hit = False
         grip_hit = False
         for obj in self._shapes:
@@ -85,6 +127,38 @@ class CollisionTracker:
         self.arm_steps += int(arm_hit)
         self.gripper_steps += int(grip_hit)
 
+    def _sample_distance(self) -> None:
+        """Track the closest gripper-to-object approach seen so far.
+
+        Centre-to-centre distance minus the object's cached radius: a coarse
+        surface distance. PyRep's exact `check_distance` was tried first and
+        abandoned - it is a full mesh computation costing seconds per call, and
+        it turned a 3-rollout smoke test into 49 minutes (measured). This form
+        is a handful of cheap position reads and is accurate enough for its
+        only job: separating "approached the object" from "wandered off".
+        """
+        grip = getattr(self._robot, "gripper", None)
+        if grip is None:
+            return
+        import numpy as _np
+
+        try:
+            gp = _np.asarray(grip.get_position())
+        except Exception:
+            return
+        for obj, radius in zip(self._shapes, getattr(self, "_radii", [])):
+            try:
+                d = float(_np.linalg.norm(gp - _np.asarray(obj.get_position())))
+            except Exception:
+                continue
+            d = max(0.0, d - radius)
+            if d < self.min_distance:
+                self.min_distance = d
+                try:
+                    self.closest_object = obj.get_name()
+                except Exception:
+                    self.closest_object = None
+
     def summary(self) -> Dict[str, float]:
         steps = max(1, self.steps)
         return {
@@ -92,6 +166,9 @@ class CollisionTracker:
             "arm_collision_rate": self.arm_steps / steps,
             "gripper_contact_steps": self.gripper_steps,
             "gripper_contact_rate": self.gripper_steps / steps,
+            "min_distance": (None if self.min_distance == float("inf")
+                             else self.min_distance),
+            "closest_object": self.closest_object,
             "steps_sampled": self.steps,
             "arm_collision_objects": dict(
                 sorted(self.arm_objects.items(), key=lambda kv: -kv[1])[:5]),

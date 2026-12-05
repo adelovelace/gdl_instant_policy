@@ -23,6 +23,15 @@ class Policy:
     def reset(self, demos: Optional[Sequence] = None) -> None:
         """Called once per episode. `demos` is the in-context demonstration set."""
 
+    def reseed(self, seed: int) -> None:
+        """Re-seed per rollout.
+
+        The harness builds a policy **once** per run, not once per rollout: the
+        graph-diffusion policy loads a 1.5 GB checkpoint, and rebuilding it 50
+        times a task would dominate the runtime. Per-rollout randomness is
+        restored here instead.
+        """
+
     def act(self, obs) -> np.ndarray:
         raise NotImplementedError
 
@@ -51,6 +60,9 @@ class RandomPolicy(Policy):
         self.scale = scale
         self._rng = np.random.default_rng(seed)
 
+    def reseed(self, seed: int) -> None:
+        self._rng = np.random.default_rng(seed)
+
     def act(self, obs) -> np.ndarray:
         a = self._rng.normal(0.0, self.scale, size=self.action_shape)
         # Last element is the gripper in MoveArmThenGripper: keep it open-ish
@@ -59,12 +71,23 @@ class RandomPolicy(Policy):
         return a
 
 
-def build_policy(name: str, action_shape: int, seed: int = 0) -> Policy:
+def build_policy(name: str, action_shape: int, seed: int = 0, **kwargs) -> Policy:
+    """`name` is 'zero', 'random', or a path to a trained checkpoint.
+
+    A checkpoint path selects the graph-diffusion policy. It is imported lazily
+    so that --help and the placeholder policies keep working in an environment
+    without torch.
+    """
     if name == "zero":
         return ZeroPolicy(action_shape)
     if name == "random":
         return RandomPolicy(action_shape, seed=seed)
+    if name.endswith(".pt") or name.startswith("gd:"):
+        from eval.gd_policy import GraphDiffusionPolicy
+
+        return GraphDiffusionPolicy(name[3:] if name.startswith("gd:") else name,
+                                    action_shape=action_shape, seed=seed, **kwargs)
     raise ValueError(
-        f"unknown policy {name!r}. "
-        "The graph-diffusion policy is not implemented yet; see src/ip_graph/."
+        f"unknown policy {name!r}: expected 'zero', 'random', or a path to a "
+        "trained checkpoint (*.pt)."
     )

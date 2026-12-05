@@ -69,10 +69,33 @@ def parse_args(argv=None):
                         "and the environment, so every variant faces the same "
                         "episodes - a paired comparison, which at 50 rollouts "
                         "has far more power than independent samples.")
+    p.add_argument("--num-demos", type=int, default=2,
+                   help="in-context demonstrations per task (paper: 2). They "
+                        "are collected once per task and reused for every "
+                        "rollout, so the context is fixed while the scene "
+                        "varies - that is the generalisation being measured.")
+    p.add_argument("--exec-horizon", type=int, default=8,
+                   help="how many of the T=8 predicted actions to execute "
+                        "before replanning. 8 replans least and is cheapest; "
+                        "1 replans every step and reacts fastest.")
+    p.add_argument("--diffusion-steps", type=int, default=None,
+                   help="override the denoising steps (training default: 4)")
+    p.add_argument("--resume", action="store_true",
+                   help="skip tasks already present in the output's "
+                        "summary.json. A six-task sweep runs for hours, so a "
+                        "restart should not redo finished work. Seeds are "
+                        "derived from --seed alone, so resumed tasks stay "
+                        "paired with the ones already done.")
+    p.add_argument("--deadband-m", type=float, default=0.004,
+                   help="commanded moves smaller than this (metres) are "
+                        "skipped rather than sent to the planner, which "
+                        "cannot plan a null move (default 4 mm)")
+    p.add_argument("--deadband-deg", type=float, default=1.0,
+                   help="rotation counterpart of --deadband-m (degrees)")
     p.add_argument("--no-collisions", action="store_true",
                    help="skip collision tracking (it costs a few checks/step)")
     p.add_argument("--action-mode", default="joint_velocity",
-                   choices=["joint_velocity", "ee_pose_ik"],
+                   choices=["joint_velocity", "ee_pose_ik", "ee_pose_plan"],
                    help="joint_velocity suits the placeholder policies; "
                         "ee_pose_ik is what the graph-diffusion policy needs "
                         "(sim_utils.create_sim_env uses EndEffectorPoseViaIK, "
@@ -100,11 +123,77 @@ def parse_args(argv=None):
     return p.parse_args(argv)
 
 
+def _write_summary(out_dir, tag, args, obs_config, results, launch_s,
+                   t_start, step_times, complete: bool) -> None:
+    """Persist results so far.
+
+    Called after **every task**, not only at the end. A six-task sweep is
+    hours long, and writing only at the end meant an interruption - a closed
+    laptop, a killed container - destroyed every completed task with it
+    (learned the hard way: two finished tasks nearly lost). `complete` records
+    whether the sweep reached the end, so a partial file is never mistaken for
+    a finished one.
+    """
+    import json as _json
+    import platform as _platform
+    import time as _time
+
+    mean_step = sum(step_times) / len(step_times) if step_times else 0.0
+    payload = {
+        "complete": complete,
+        "tag": tag,
+        "policy": args.policy,
+        "action_mode": args.action_mode,
+        "tasks": args.tasks,
+        "tasks_done": [k for k in results],
+        "rollouts_per_task": args.rollouts,
+        "episode_length": args.episode_length,
+        "seed": args.seed,
+        "launch_s": round(launch_s, 2),
+        "wall_s": round(_time.time() - t_start, 1),
+        "mean_step_s": round(mean_step, 4),
+        "results": results,
+        "host": {"platform": _platform.platform(),
+                 "python": sys.version.split()[0]},
+    }
+    tmp = out_dir / "summary.json.tmp"
+    tmp.write_text(_json.dumps(payload, indent=2))
+    tmp.replace(out_dir / "summary.json")   # atomic: never a half-written file
+
+
+def _median(xs):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    n = len(xs)
+    return xs[n // 2] if n % 2 else 0.5 * (xs[n // 2 - 1] + xs[n // 2])
+
+
+def _below_deadband(obs, action, tol_m: float, tol_deg: float) -> bool:
+    """Is the commanded pose indistinguishable from where the arm already is?"""
+    import numpy as _np
+
+    from eval.gd_policy import pose_to_matrix
+
+    try:
+        T_now = pose_to_matrix(obs.gripper_pose)
+        T_cmd = pose_to_matrix(action[:7])
+    except Exception:
+        return False
+    if _np.linalg.norm(T_cmd[:3, 3] - T_now[:3, 3]) > tol_m:
+        return False
+    # Rotation angle of the residual, via the trace identity.
+    R = T_now[:3, :3].T @ T_cmd[:3, :3]
+    cos = _np.clip((_np.trace(R) - 1.0) / 2.0, -1.0, 1.0)
+    return float(_np.degrees(_np.arccos(cos))) <= tol_deg
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
 
     from rlbench.action_modes.action_mode import MoveArmThenGripper
-    from rlbench.action_modes.arm_action_modes import EndEffectorPoseViaIK, JointVelocity
+    from rlbench.action_modes.arm_action_modes import (
+        EndEffectorPoseViaIK, EndEffectorPoseViaPlanning, JointVelocity)
     from rlbench.action_modes.gripper_action_modes import Discrete
     from rlbench.environment import Environment
     from rlbench.utils import name_to_task_class
@@ -131,8 +220,32 @@ def main(argv=None) -> int:
     print(f"cameras:  {describe(obs_config)}")
     print(f"out:      {out_dir}")
 
-    arm_mode = (EndEffectorPoseViaIK() if args.action_mode == "ee_pose_ik"
-                else JointVelocity())
+    # The graph-diffusion policy emits a 7-pose + gripper action, so it only
+    # makes sense under EndEffectorPoseViaIK. Selecting it automatically stops
+    # a forgotten flag from producing a silent 0% instead of an error.
+    # The model predicts WAYPOINT-scale relative transforms: each of the T=8
+    # actions spans roughly a tenth of a whole trajectory, because that is how
+    # the training targets were built (data.py: inv(T_now) @ q_poses[now+k]
+    # over a 10-waypoint path). EndEffectorPoseViaIK solves by Jacobian and
+    # rejects a target that far from the current pose - measured: it raises
+    # InvalidActionError within ~20 steps. EndEffectorPoseViaPlanning
+    # motion-plans to the target instead, which is the executor that matches
+    # waypoint-level predictions.
+    #
+    # collision_checking stays OFF deliberately. With it on, the planner would
+    # route around obstacles itself, so a collision-prone policy would score
+    # the same as a careful one and Extension B would be unmeasurable. Leaving
+    # it off keeps every collision attributable to the policy.
+    is_model = args.policy.endswith(".pt") or args.policy.startswith("gd:")
+    if is_model and args.action_mode == "joint_velocity":
+        print("  (--policy is a checkpoint: forcing --action-mode ee_pose_plan)")
+        args.action_mode = "ee_pose_plan"
+    if args.action_mode == "ee_pose_plan":
+        arm_mode = EndEffectorPoseViaPlanning(collision_checking=False)
+    elif args.action_mode == "ee_pose_ik":
+        arm_mode = EndEffectorPoseViaIK()
+    else:
+        arm_mode = JointVelocity()
     env = Environment(
         action_mode=MoveArmThenGripper(arm_mode, Discrete()),
         obs_config=obs_config,
@@ -147,7 +260,35 @@ def main(argv=None) -> int:
     if tracker is not None and not tracker.available:
         print("  (collision tracking unavailable on this environment)")
         tracker = None
+    # Built once: the graph-diffusion policy loads a 1.5 GB checkpoint, so
+    # rebuilding it per rollout would cost more than the rollouts themselves.
+    pol_kwargs = {}
+    if args.policy.endswith(".pt") or args.policy.startswith("gd:"):
+        pol_kwargs = dict(exec_horizon=args.exec_horizon,
+                          num_demos=args.num_demos,
+                          num_diffusion_steps=args.diffusion_steps)
+    policy = build_policy(args.policy, action_shape, seed=args.seed, **pol_kwargs)
+    needs_demos = hasattr(policy, "set_demos")
+    print(f"history_len: {getattr(policy, 'history_len', 1)}"
+          f"  exec_horizon: {getattr(policy, 'exec_horizon', '-')}")
+
     results = {}
+    if args.resume:
+        prior = out_dir / "summary.json"
+        if prior.exists():
+            try:
+                done = json.loads(prior.read_text()).get("results", {})
+                # Keep only tasks that actually produced rollouts; a task that
+                # errored is worth retrying.
+                results = {k: v for k, v in done.items()
+                           if v.get("attempted")}
+                if results:
+                    print(f"resuming: {len(results)} task(s) already done "
+                          f"({', '.join(results)})")
+            except Exception as exc:
+                print(f"  (could not read {prior}: {type(exc).__name__}; "
+                      "starting fresh)")
+
     step_times = []
     t_start = time.time()
 
@@ -160,15 +301,48 @@ def main(argv=None) -> int:
                 results[task_name] = {"error": f"{type(exc).__name__}"}
                 continue
 
+            if task_name in results:
+                r = results[task_name]
+                print(f"\n{task_name}: already done "
+                      f"({r['successes']}/{r['attempted']}), skipped")
+                continue
+
             task = env.get_task(task_cls)
+
+            # In-context demonstrations, once per task. A fixed seed makes the
+            # context identical across variants, so a variant can never win by
+            # having drawn easier demos.
+            context = None
+            if needs_demos:
+                from eval.gd_policy import demo_to_context
+
+                np.random.seed(args.seed + 10_000)
+                try:
+                    raw = task.get_demos(args.num_demos, live_demos=True)
+                    rng = np.random.default_rng(args.seed)
+                    context = [demo_to_context(d, rng) for d in raw]
+                    print(f"  context: {len(context)} demos, "
+                          f"{[len(c['obs']) for c in context]} waypoints")
+                except Exception as exc:
+                    print(f"\n{task_name}: SKIPPED - demo collection failed "
+                          f"({type(exc).__name__}: {exc})")
+                    results[task_name] = {"error": f"demos: {type(exc).__name__}"}
+                    continue
+                policy.set_demos(context)
+
             successes = 0
             attempted = 0
             errors = 0
             print(f"\n{task_name}:")
 
             arm_collisions, grip_contacts, coll_rows = 0, 0, []
+            err_samples = []
+            blocked = 0
+            blocked_samples = []
+            idle_steps = 0
+            idle_rollouts = 0
             for i in range(args.rollouts):
-                policy = build_policy(args.policy, action_shape, seed=args.seed + i)
+                policy.reseed(args.seed + i)
                 # Seed the environment too, not just the policy. RLBench draws
                 # object placements from numpy's global RNG, so fixing it here
                 # makes rollout i identical across every variant and turns the
@@ -180,8 +354,9 @@ def main(argv=None) -> int:
                     print(f"  rollout {i}: reset failed ({type(exc).__name__})")
                     errors += 1
                     continue
-                policy.reset()
+                policy.reset(demos=context)
                 attempted += 1
+                idle_before = idle_steps
                 if tracker is not None:
                     tracker.reset()
                     tracker.refresh_objects()  # handles are rebuilt each reset
@@ -200,14 +375,50 @@ def main(argv=None) -> int:
                 steps = 0
                 for steps in range(1, args.episode_length + 1):
                     action = policy.act(obs)
+
+                    # Deadband. A stalled policy commands a target a few
+                    # millimetres from where the arm already is, and
+                    # EndEffectorPoseViaPlanning cannot plan a null move: it
+                    # raises "a path could not be found" and the episode dies.
+                    # That turned a policy that merely stops into an apparent
+                    # harness error (measured: every rollout aborted at step
+                    # 18). Below the threshold the step is skipped and counted
+                    # as idle, so stalling becomes a number we report instead
+                    # of a crash that hides it.
+                    if is_model and _below_deadband(obs, action,
+                                                    args.deadband_m,
+                                                    args.deadband_deg):
+                        idle_steps += 1
+                        continue
+
                     t0 = time.time()
                     try:
                         obs, reward, terminate = task.step(action)
-                    except Exception:
+                    except Exception as exc:
                         # IK failures and invalid actions are ordinary outcomes
                         # for a bad policy, not harness bugs: end the episode.
+                        # The first few messages are kept and printed, though -
+                        # "every rollout errored" and "the policy is bad" look
+                        # identical in the score alone.
                         step_times.append(time.time() - t0)
-                        errors += 1
+                        # An IK or planning failure means the policy commanded
+                        # a pose that is unreachable or already in collision.
+                        # That is a POLICY outcome, not a harness fault, so it
+                        # is counted separately from `errors` (which are reset
+                        # and setup failures). Lumping them together made a
+                        # policy that drives itself into the table look like a
+                        # broken evaluation.
+                        if "InvalidActionError" in type(exc).__name__:
+                            blocked += 1
+                            if len(blocked_samples) < 2:
+                                blocked_samples.append(
+                                    f"step {steps}: {str(exc)[:160]}")
+                        else:
+                            errors += 1
+                            if len(err_samples) < 3:
+                                err_samples.append(
+                                    f"step {steps}: {type(exc).__name__}: "
+                                    f"{str(exc)[:300]}")
                         break
                     step_times.append(time.time() - t0)
                     if tracker is not None:
@@ -239,6 +450,9 @@ def main(argv=None) -> int:
                         print(f"  warning: {rec.skipped_no_rgb} frames had no RGB "
                               f"(obs config and --record disagree)")
 
+                if idle_steps - idle_before > 0.5 * args.episode_length:
+                    idle_rollouts += 1
+
                 mark = "o" if success else "."
                 print(mark, end="", flush=True)
                 if (i + 1) % 50 == 0:
@@ -249,7 +463,14 @@ def main(argv=None) -> int:
                 "successes": successes, "attempted": attempted, "errors": errors,
                 "success_rate": successes / attempted if attempted else None,
                 "wilson95": [lo, hi],
+                "error_samples": err_samples,
+                "idle_steps": idle_steps,
+                "idle_rollouts": idle_rollouts,
+                "blocked_rollouts": blocked,
+                "blocked_samples": blocked_samples,
             }
+            for msg in err_samples:
+                print(f"\n  error: {msg}")
             if tracker is not None and attempted:
                 sampled = sum(r["steps_sampled"] for r in coll_rows) or 1
                 entry.update({
@@ -258,6 +479,16 @@ def main(argv=None) -> int:
                     "arm_collision_rollouts": sum(
                         1 for r in coll_rows if r["arm_collision_steps"] > 0),
                     "gripper_contact_rate": grip_contacts / sampled,
+                    # Median rather than mean: a single rollout whose arm never
+                    # left the home pose contributes a huge distance and would
+                    # drag a mean around, while the median reports what a
+                    # typical rollout achieved.
+                    "min_distance_median": _median(
+                        [r["min_distance"] for r in coll_rows
+                         if r.get("min_distance") is not None]),
+                    "min_distance_best": (
+                        min([r["min_distance"] for r in coll_rows
+                             if r.get("min_distance") is not None], default=None)),
                     "per_rollout": coll_rows,
                 })
             if task_name in PAPER_PD_ONLY:
@@ -270,6 +501,20 @@ def main(argv=None) -> int:
                      if task_name in PAPER_PD_ONLY else "")
                   + (f"   ({errors} step/reset errors)" if errors else ""))
             if tracker is not None and attempted:
+                if entry.get("min_distance_median") is not None:
+                    print(f"  closest approach: median "
+                          f"{entry['min_distance_median']*100:.1f} cm, "
+                          f"best {entry['min_distance_best']*100:.1f} cm")
+                if blocked:
+                    print(f"  blocked (commanded an unreachable or colliding "
+                          f"pose): {blocked}/{attempted} rollouts")
+                    for msg in blocked_samples:
+                        print(f"    {msg}")
+                if entry.get("idle_rollouts"):
+                    print(f"  stalled (>50% idle steps): "
+                          f"{entry['idle_rollouts']}/{attempted} rollouts")
+                _write_summary(out_dir, tag, args, obs_config, results,
+                               launch_s, t_start, step_times, complete=False)
                 print(f"  arm collisions: {entry['arm_collision_rollouts']}/{attempted}"
                       f" rollouts, {100*entry['arm_collision_rate']:.1f}% of steps"
                       f"   (gripper contact {100*entry['gripper_contact_rate']:.1f}%)")
@@ -279,6 +524,7 @@ def main(argv=None) -> int:
     total_s = time.time() - t_start
     mean_step = sum(step_times) / len(step_times) if step_times else 0.0
     summary = {
+        "complete": True,
         "tag": tag,
         "policy": args.policy,
         "action_mode": args.action_mode,
