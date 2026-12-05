@@ -179,6 +179,43 @@ def demo_to_context(demo, rng, waypoints: int = NUM_WAYPOINTS,
     return out
 
 
+def save_contexts(path, contexts: Sequence[dict]) -> None:
+    """Persist processed demo contexts so later runs reuse the *same* demos.
+
+    Not an optimisation. RLBench plans demonstrations with a sampling-based
+    planner whose RNG `np.random.seed` does not reach, so collecting from one
+    fixed seed twice yields different trajectories - measured on lamp_on, one
+    demo came back as 74 frames then 74 again but with a different path, the
+    other as 103 frames then 64, final gripper pose differing by 1.2 m. Since
+    the whole comparison is paired, every variant has to be handed a
+    byte-identical context; the only way to guarantee that is to collect once
+    and store the result.
+
+    The *processed* context is stored, not the raw demo, so the waypoint
+    subsample and the point-cloud subsample are frozen too.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flat = {"n_demos": np.asarray(len(contexts))}
+    for i, c in enumerate(contexts):
+        flat[f"obs_{i}"] = np.asarray(c["obs"], dtype=np.float32)
+        flat[f"T_{i}"] = np.asarray(c["T_w_es"], dtype=np.float32)
+        flat[f"grips_{i}"] = np.asarray(c["grips"], dtype=np.float32)
+    tmp = path.with_name(path.name + ".tmp.npz")
+    np.savez_compressed(tmp, **flat)
+    tmp.replace(path)          # atomic: a truncated cache would be worse than none
+
+
+def load_contexts(path) -> List[dict]:
+    """Inverse of `save_contexts`, returning the model's context format."""
+    with np.load(str(path)) as z:
+        n = int(z["n_demos"])
+        return [{"obs": [a for a in z[f"obs_{i}"]],
+                 "T_w_es": [a for a in z[f"T_{i}"]],
+                 "grips": [float(g) for g in z[f"grips_{i}"]]}
+                for i in range(n)]
+
+
 # --- the policy ---------------------------------------------------------------
 
 class GraphDiffusionPolicy(Policy):
@@ -214,6 +251,24 @@ class GraphDiffusionPolicy(Policy):
     # The harness hands demos over once per episode.
     def set_demos(self, demos: List[dict]) -> None:
         self._demos = demos
+
+    def reseed(self, seed: int) -> None:
+        """Restart the RNGs so rollout i is identical across variants.
+
+        Without this the point-cloud subsample stream runs *continuously*
+        across rollouts, so what rollout i draws depends on how many steps the
+        rollouts before it took - and that differs between variants, which
+        silently breaks the pairing the comparison relies on. torch is seeded
+        as well: the DDIM denoiser is deterministic as written (action nodes
+        start at the canonical keypoints, no noise is drawn), but a stochastic
+        sampler added later would otherwise escape the seed entirely.
+        """
+        self._rng = np.random.default_rng(seed)
+        try:
+            import torch
+            torch.manual_seed(seed)
+        except Exception:      # torch absent in the conversion-only tests
+            pass
 
     def reset(self, demos: Optional[Sequence] = None) -> None:
         if demos:

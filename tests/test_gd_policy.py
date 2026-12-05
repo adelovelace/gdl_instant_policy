@@ -67,3 +67,47 @@ def test_subsample_exact_count_and_pads_sparse():
     assert NS["subsample"](rng.normal(size=(10, 3)), 2048, rng).shape == (2048, 3)
     assert NS["subsample"](rng.normal(size=(5000, 3)), 2048, rng).shape == (2048, 3)
     assert NS["subsample"](np.zeros((0, 3)), 2048, rng).shape == (2048, 3)
+
+
+def test_context_cache_roundtrip(tmp_path):
+    """A cached context must come back byte-identical.
+
+    The cache exists because RLBench's demo planner is not reproducible from a
+    fixed seed, so the stored file is the *only* guarantee that every variant
+    is scored against the same demonstrations. A lossy roundtrip here would
+    quietly reintroduce exactly the problem the cache was added to remove.
+    """
+    gd = NS_MOD
+    rng = np.random.default_rng(0)
+    contexts = [
+        {"obs": [rng.normal(size=(2048, 3)).astype(np.float32) for _ in range(10)],
+         "T_w_es": [np.eye(4, dtype=np.float32) for _ in range(10)],
+         "grips": [1.0] * 8 + [0.0, 0.0]},
+        {"obs": [rng.normal(size=(2048, 3)).astype(np.float32) for _ in range(10)],
+         "T_w_es": [np.eye(4, dtype=np.float32) for _ in range(10)],
+         "grips": [1.0] * 10},
+    ]
+    path = tmp_path / "ctx.npz"
+    gd.save_contexts(path, contexts)
+    back = gd.load_contexts(path)
+
+    assert len(back) == len(contexts)
+    for a, b in zip(contexts, back):
+        assert len(a["obs"]) == len(b["obs"])
+        for x, y in zip(a["obs"], b["obs"]):
+            assert np.array_equal(x, y)
+        for x, y in zip(a["T_w_es"], b["T_w_es"]):
+            assert np.array_equal(x, y)
+        assert a["grips"] == b["grips"]
+
+
+def test_context_cache_write_is_atomic(tmp_path):
+    """No stray temp file is left behind, and nothing partial is served."""
+    gd = NS_MOD
+    ctx = [{"obs": [np.zeros((4, 3), dtype=np.float32)],
+            "T_w_es": [np.eye(4, dtype=np.float32)],
+            "grips": [1.0]}]
+    path = tmp_path / "ctx.npz"
+    gd.save_contexts(path, ctx)
+    assert path.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["ctx.npz"]

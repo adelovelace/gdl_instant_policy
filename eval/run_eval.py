@@ -80,6 +80,16 @@ def parse_args(argv=None):
                         "1 replans every step and reacts fastest.")
     p.add_argument("--diffusion-steps", type=int, default=None,
                    help="override the denoising steps (training default: 4)")
+    p.add_argument("--demo-cache", default="runs/demos", metavar="DIR",
+                   help="where processed in-context demonstrations are cached "
+                        "(default runs/demos). Caching is required for a fair "
+                        "comparison, not just for speed: RLBench's demo "
+                        "planner is not reproducible from a fixed seed, so "
+                        "every variant must be handed the same stored demos.")
+    p.add_argument("--refresh-demos", action="store_true",
+                   help="re-collect and overwrite the cached demonstrations. "
+                        "Changes the context, so results produced before and "
+                        "after are no longer paired - use a new --tag.")
     p.add_argument("--resume", action="store_true",
                    help="skip tasks already present in the output's "
                         "summary.json. A six-task sweep runs for hours, so a "
@@ -124,7 +134,7 @@ def parse_args(argv=None):
 
 
 def _write_summary(out_dir, tag, args, obs_config, results, launch_s,
-                   t_start, step_times, complete: bool) -> None:
+                   t_start, step_times, complete: bool, prior=None) -> None:
     """Persist results so far.
 
     Called after **every task**, not only at the end. A six-task sweep is
@@ -133,12 +143,29 @@ def _write_summary(out_dir, tag, args, obs_config, results, launch_s,
     (learned the hard way: two finished tasks nearly lost). `complete` records
     whether the sweep reached the end, so a partial file is never mistaken for
     a finished one.
+
+    `prior` carries the timing of the earlier session when --resume is in use.
+    Without it, resuming overwrites throughput measured by the session that
+    actually did the work: a resumed run that skips every task measures no
+    steps at all and would report `mean_step_s` 0.0 over the real figure.
+    `wall_s` therefore accumulates across sessions and `mean_step_s` is a
+    step-weighted mean, which needs `steps_measured` to be recorded too.
     """
     import json as _json
     import platform as _platform
     import time as _time
 
-    mean_step = sum(step_times) / len(step_times) if step_times else 0.0
+    from eval.obs_config import describe as _describe
+
+    prior = prior or {}
+    new_n = len(step_times)
+    old_n = int(prior.get("steps_measured") or 0)
+    old_mean = float(prior.get("mean_step_s") or 0.0)
+    total_n = old_n + new_n
+    mean_step = (((old_mean * old_n) + sum(step_times)) / total_n
+                 if total_n else 0.0)
+    wall_s = float(prior.get("wall_s") or 0.0) + (_time.time() - t_start)
+
     payload = {
         "complete": complete,
         "tag": tag,
@@ -148,10 +175,17 @@ def _write_summary(out_dir, tag, args, obs_config, results, launch_s,
         "tasks_done": [k for k in results],
         "rollouts_per_task": args.rollouts,
         "episode_length": args.episode_length,
+        "record": args.record,
+        "cameras": _describe(obs_config),
         "seed": args.seed,
+        "demo_cache": args.demo_cache,
+        "num_demos": args.num_demos,
         "launch_s": round(launch_s, 2),
-        "wall_s": round(_time.time() - t_start, 1),
+        "wall_s": round(wall_s, 1),
         "mean_step_s": round(mean_step, 4),
+        "steps_per_s": round(1 / mean_step, 2) if mean_step else None,
+        "steps_measured": total_n,
+        "resumed": bool(prior),
         "results": results,
         "host": {"platform": _platform.platform(),
                  "python": sys.version.split()[0]},
@@ -159,6 +193,16 @@ def _write_summary(out_dir, tag, args, obs_config, results, launch_s,
     tmp = out_dir / "summary.json.tmp"
     tmp.write_text(_json.dumps(payload, indent=2))
     tmp.replace(out_dir / "summary.json")   # atomic: never a half-written file
+
+
+def _sha256(path) -> str:
+    """Short checksum of a file, or None if it is not there."""
+    import hashlib
+    try:
+        h = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+    return h[:16]
 
 
 def _median(xs):
@@ -273,20 +317,27 @@ def main(argv=None) -> int:
           f"  exec_horizon: {getattr(policy, 'exec_horizon', '-')}")
 
     results = {}
+    prior_timing = None
     if args.resume:
-        prior = out_dir / "summary.json"
-        if prior.exists():
+        prior_path = out_dir / "summary.json"
+        if prior_path.exists():
             try:
-                done = json.loads(prior.read_text()).get("results", {})
+                prev = json.loads(prior_path.read_text())
+                done = prev.get("results", {})
                 # Keep only tasks that actually produced rollouts; a task that
                 # errored is worth retrying.
                 results = {k: v for k, v in done.items()
                            if v.get("attempted")}
                 if results:
+                    # Carry the earlier session's throughput forward, so the
+                    # work it measured survives this one (see _write_summary).
+                    prior_timing = {
+                        k: prev.get(k) for k in
+                        ("wall_s", "mean_step_s", "steps_measured")}
                     print(f"resuming: {len(results)} task(s) already done "
                           f"({', '.join(results)})")
             except Exception as exc:
-                print(f"  (could not read {prior}: {type(exc).__name__}; "
+                print(f"  (could not read {prior_path}: {type(exc).__name__}; "
                       "starting fresh)")
 
     step_times = []
@@ -313,22 +364,46 @@ def main(argv=None) -> int:
             # context identical across variants, so a variant can never win by
             # having drawn easier demos.
             context = None
+            demo_sha = None          # the zero/random baselines use no demos
             if needs_demos:
-                from eval.gd_policy import demo_to_context
+                from eval.gd_policy import (demo_to_context, load_contexts,
+                                            save_contexts)
 
-                np.random.seed(args.seed + 10_000)
-                try:
-                    raw = task.get_demos(args.num_demos, live_demos=True)
-                    rng = np.random.default_rng(args.seed)
-                    context = [demo_to_context(d, rng) for d in raw]
-                    print(f"  context: {len(context)} demos, "
+                # Collected once, then reused from disk for every later run and
+                # every other variant. RLBench's demo planner does not
+                # reproduce from a fixed seed (see save_contexts), so
+                # re-collecting would give each variant a different context and
+                # a variant could win simply by drawing easier demos. The cache
+                # key includes the seed and demo count because those define the
+                # context; it deliberately does not include the variant.
+                cache = (Path(args.demo_cache)
+                         / f"{task_name}_n{args.num_demos}_s{args.seed}.npz")
+                if cache.exists() and not args.refresh_demos:
+                    context = load_contexts(cache)
+                    print(f"  context: {len(context)} demos from cache "
+                          f"({cache.name}), "
                           f"{[len(c['obs']) for c in context]} waypoints")
-                except Exception as exc:
-                    print(f"\n{task_name}: SKIPPED - demo collection failed "
-                          f"({type(exc).__name__}: {exc})")
-                    results[task_name] = {"error": f"demos: {type(exc).__name__}"}
-                    continue
+                else:
+                    np.random.seed(args.seed + 10_000)
+                    try:
+                        raw = task.get_demos(args.num_demos, live_demos=True)
+                        rng = np.random.default_rng(args.seed)
+                        context = [demo_to_context(d, rng) for d in raw]
+                    except Exception as exc:
+                        print(f"\n{task_name}: SKIPPED - demo collection failed "
+                              f"({type(exc).__name__}: {exc})")
+                        results[task_name] = {"error": f"demos: {type(exc).__name__}"}
+                        continue
+                    save_contexts(cache, context)
+                    print(f"  context: {len(context)} demos, "
+                          f"{[len(c['obs']) for c in context]} waypoints "
+                          f"-> cached {cache.name}")
                 policy.set_demos(context)
+                # Provenance: the cache itself is too large to version, so the
+                # checksum travels with the results instead. It is what lets
+                # the report assert that two variants were scored against the
+                # same demonstrations.
+                demo_sha = _sha256(cache)
 
             successes = 0
             attempted = 0
@@ -460,6 +535,7 @@ def main(argv=None) -> int:
 
             lo, hi = wilson_interval(successes, attempted)
             entry = {
+                "demo_sha256": demo_sha,
                 "successes": successes, "attempted": attempted, "errors": errors,
                 "success_rate": successes / attempted if attempted else None,
                 "wilson95": [lo, hi],
@@ -514,37 +590,28 @@ def main(argv=None) -> int:
                     print(f"  stalled (>50% idle steps): "
                           f"{entry['idle_rollouts']}/{attempted} rollouts")
                 _write_summary(out_dir, tag, args, obs_config, results,
-                               launch_s, t_start, step_times, complete=False)
+                               launch_s, t_start, step_times, complete=False,
+                               prior=prior_timing)
                 print(f"  arm collisions: {entry['arm_collision_rollouts']}/{attempted}"
                       f" rollouts, {100*entry['arm_collision_rate']:.1f}% of steps"
                       f"   (gripper contact {100*entry['gripper_contact_rate']:.1f}%)")
     finally:
         env.shutdown()
 
-    total_s = time.time() - t_start
-    mean_step = sum(step_times) / len(step_times) if step_times else 0.0
-    summary = {
-        "complete": True,
-        "tag": tag,
-        "policy": args.policy,
-        "action_mode": args.action_mode,
-        "tasks": args.tasks,
-        "rollouts_per_task": args.rollouts,
-        "episode_length": args.episode_length,
-        "record": args.record,
-        "cameras": describe(obs_config),
-        "seed": args.seed,
-        "launch_s": round(launch_s, 2),
-        "wall_s": round(total_s, 1),
-        "mean_step_s": round(mean_step, 4),
-        "steps_per_s": round(1 / mean_step, 2) if mean_step else None,
-        "results": results,
-        "host": {"platform": platform.platform(), "python": sys.version.split()[0]},
-    }
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
+    # One writer for both the per-task and the final summary: two payloads
+    # built side by side drift apart, and the end-of-run one used a plain
+    # write_text, so a crash mid-write left a truncated file where the
+    # per-task path was already atomic.
+    _write_summary(out_dir, tag, args, obs_config, results, launch_s,
+                   t_start, step_times, complete=True, prior=prior_timing)
 
-    print(f"\nwall {total_s:.1f}s   mean step {mean_step:.3f}s"
-          f" ({1 / mean_step:.1f}/s)" if mean_step else "")
+    final = json.loads((out_dir / "summary.json").read_text())
+    mean_step = final["mean_step_s"]
+    if mean_step:
+        print(f"\nwall {final['wall_s']:.1f}s   mean step {mean_step:.3f}s"
+              f" ({1 / mean_step:.1f}/s)")
+    else:
+        print(f"\nwall {final['wall_s']:.1f}s   (no steps measured)")
     print(f"summary: {out_dir / 'summary.json'}")
     return 0
 
