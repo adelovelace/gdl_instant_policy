@@ -103,11 +103,12 @@ image. On Apple Silicon this is `linux/amd64` under emulation: correct, but slow
 
 # 2. training — all four at the same --steps, or the comparison measures
 #    training budget instead of architecture
-OUT=checkpoints/trained    # where sweep.sh looks for them
-python3 train.py --variant baseline  --data data/pd/pd_vanilla.npz   --steps 50000 --out $OUT
-python3 train.py --variant history   --data data/pd/pd_vanilla.npz   --steps 50000 --out $OUT
-python3 train.py --variant collision --data data/pd/pd_collision.npz --steps 50000 --out $OUT
-python3 train.py --variant full      --data data/pd/pd_collision.npz --steps 50000 --out $OUT
+python3 train.py --variant baseline  --data data/pd/pd_vanilla.npz   --steps 50000
+python3 train.py --variant history   --data data/pd/pd_vanilla.npz   --steps 50000
+python3 train.py --variant collision --data data/pd/pd_collision.npz --steps 50000
+python3 train.py --variant full      --data data/pd/pd_collision.npz --steps 50000
+#    checkpoints land in checkpoints/<variant>/model.pt; sweep.sh finds them
+#    there or under checkpoints/trained/, or wherever CKPT_ROOT points
 #    on a cluster: scripts/train_all.slurm trains all four sequentially in one
 #    job, staging to node-local scratch and copying back after each variant
 

@@ -52,15 +52,36 @@ NOISE_VARIANT=${NOISE_VARIANT-baseline}
 # Output root. Overridable so a plumbing check can be pointed somewhere
 # harmless instead of writing into the real results.
 OUT=${OUT:-runs/eval}
+# Where the trained checkpoints live. The study's weights were collected under
+# checkpoints/trained/, but train.py --out defaults to plain `checkpoints`, so
+# a straight `python3 train.py --variant baseline ...` writes
+# checkpoints/baseline/model.pt and this script used to look only in
+# checkpoints/trained/ - which means it printed NO CHECKPOINT and swept
+# nothing. Both locations are accepted now, CKPT_ROOT first.
+CKPT_ROOT=${CKPT_ROOT:-checkpoints/trained}
+
+# Echoes the checkpoint path for a variant, or fails if neither location has
+# one. Deliberately ordered rather than globbed: if a variant has been trained
+# twice, into both locations, the sweep must make the same choice every time or
+# the comparison is between whichever files happened to be found.
+resolve_ckpt () {          # $1 = variant
+    local v="$1" p
+    for p in "$CKPT_ROOT/$v/model.pt" "checkpoints/$v/model.pt"; do
+        if [ -f "$p" ]; then echo "$p"; return 0; fi
+    done
+    return 1
+}
 
 run_variant () {           # $1 = checkpoint variant, $2 = output tag
-    local v="$1" tag="$2"
-    local ck="checkpoints/trained/$v/model.pt"
-    if [ ! -f "$ck" ]; then
-        echo "[$(date +%T)] $tag: NO CHECKPOINT at $ck, skipped"
+    local v="$1" tag="$2" ck
+    if ! ck="$(resolve_ckpt "$v")"; then
+        echo "[$(date +%T)] $tag: NO CHECKPOINT at $CKPT_ROOT/$v/model.pt" \
+             "or checkpoints/$v/model.pt, skipped"
         return
     fi
-    echo "[$(date +%T)] === $tag (checkpoint: $v) ==="
+    # The resolved path, not just the variant name: which file produced a
+    # result is the one thing a reader cannot recover from the console later.
+    echo "[$(date +%T)] === $tag (checkpoint: $ck) ==="
     mkdir -p "$OUT/$tag"
     # tee per variant: the console carries the per-rollout detail that
     # summary.json aggregates away, and it is what saved two tasks the last
@@ -76,6 +97,7 @@ run_variant () {           # $1 = checkpoint variant, $2 = output tag
 
 echo "[$(date +%T)] SWEEP START  tasks=[$TASKS] variants=[$VARIANTS]"
 echo "              rollouts=$ROLLOUTS eplen=$EPLEN seed=$SEED out=$OUT"
+echo "              checkpoints=$CKPT_ROOT"
 for v in $VARIANTS; do
     run_variant "$v" "$v"
 done
