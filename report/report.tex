@@ -555,7 +555,9 @@ should be read.
 \small\sf\centering
 \caption{RLBench, $25$ paired rollouts per cell. Closest approach (median, cm;
 lower is better) and blocked rollouts out of $25$. Success was $0/25$
-everywhere. Paper's pseudo-demonstration-only success at $2.5$M steps shown for
+everywhere. \texttt{hist+warm} is \texttt{history} re-run with a warm-started
+window --- identical weights, scenes and demonstrations, one inference flag
+changed. Paper's pseudo-demonstration-only success at $2.5$M steps shown for
 scale.}
 \begin{tabular}{l c c c c}
 \toprule
@@ -566,12 +568,14 @@ scale.}
 \texttt{history}   & $20.0$ & $35.9$ & $56.3$ & $58.3$\\
 \texttt{collision} & $24.4$ & $\mathbf{7.7}$  & --- & ---\\
 \texttt{full}      & $20.0$ & $35.0$ & $56.7$ & $59.7$\\
+\texttt{hist+warm} & $15.7$ & $32.2$ & $54.3$ & $56.9$\\
 \midrule
 \multicolumn{5}{l}{\textit{blocked rollouts}}\\
 \texttt{baseline}  & $5$ & $16$ & $25$ & $25$\\
 \texttt{history}   & $12$ & $25$ & $25$ & $25$\\
 \texttt{collision} & $18$ & $17$ & $25$ & $25$\\
 \texttt{full}      & $11$ & $25$ & $25$ & $25$\\
+\texttt{hist+warm} & $9$ & $23$ & $25$ & $25$\\
 \midrule
 paper, $2.5$M steps & $0.42$ & $0.23$ & $0.97$ & $0.98$\\
 \bottomrule
@@ -591,6 +595,23 @@ control, teleporting a shape onto the gripper and confirming detection --- but a
 consequence of the policy never getting close enough to collide. Extension B's
 target metric is therefore unmeasurable here, and its evidence rests on
 \autoref{tab:data}.
+
+\paragraph{Is the deficit an inference artefact?} At episode start the history
+window is only partly filled, so an $H{=}4$ policy runs as $H{=}1$ on its first
+step and reaches a full window only on its fourth --- and those are the steps
+that commit the trajectory. If training always presented a full window, every
+one of them is out of distribution. We tested this directly, re-running
+\texttt{history} with the window warm-started from the first observation: same
+weights, same seed, same cached demonstrations, one flag changed. The effect is
+real and in the predicted direction on all four tasks, $1.4$--$4.4$\,cm against
+a $0.4$\,cm noise floor, and rollouts survive $52\%$ more steps before the
+planner refuses a commanded pose. But it closes only $29\%$ of the gap to
+\texttt{baseline} on average --- nearly $60\%$ on \texttt{lamp\_on}, $16\%$ on
+\texttt{phone\_on\_base} --- and the warm-started policy remains worse than
+\texttt{baseline} on every task by $8$--$23\times$ the noise floor. The cold
+window is therefore a genuine contributor to Extension A's closed-loop deficit
+and not its cause: most of the deficit is in what the model learned, which is
+what \autoref{sec:mechanistic} addresses.
 
 \subsection{Mechanistic analysis}
 \label{sec:mechanistic}
@@ -709,12 +730,12 @@ early, instead of leaving it to emerge after millions of steps.
 (iii)~\emph{Adaptive temporal windows.} Given that attention is near one-hot and
 prefers the oldest available frame, a fixed dense window is wasteful; dilated or
 learned lag selection would reach further back at the same cost, which is a
-genuine architectural question this measurement raises. (iv)~\emph{Warm-start the
-window.} At episode start the window is only partly filled, so an $H{=}4$ policy
-briefly behaves as $H{=}1$ and then changes regime exactly where the trajectory
-is committed; we implemented a fix but were unable to evaluate it within our
-compute budget, and it remains a plausible partial explanation for Extension A's
-closed-loop deficit. (v)~\emph{Evaluate Extension B where it can bind,} in dense
+genuine architectural question this measurement raises. (iv)~\emph{Train with the window the
+policy will actually have.} Warm-starting the window at inference recovers about
+a third of Extension A's closed-loop deficit, so the remaining two thirds point
+at training, where every sample presents a full window the policy does not have
+at episode start. Randomising the window length per training sample would put
+those opening steps in distribution rather than patching them at inference. (v)~\emph{Evaluate Extension B where it can bind,} in dense
 clutter and with a policy that actually reaches objects; its $89\%$ reduction in
 training-data collisions is real but currently untestable downstream.
 
