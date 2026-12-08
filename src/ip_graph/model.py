@@ -408,6 +408,8 @@ class GraphDiffusion(nn.Module):
         timestep: Optional[float] = None,
         generator: Optional[torch.Generator] = None,
         grip_weight: float = 1.0,
+        capture: Optional[Dict[str, dict]] = None,
+        drop_edge_types: Optional[set] = None,
     ) -> Dict[str, Tensor]:
         """Flow-matching loss against the ground-truth action trajectory.
 
@@ -459,8 +461,14 @@ class GraphDiffusion(nn.Module):
         action_pos = noisy_kp.reshape(-1, 3)
         action_id = torch.arange(T, device=dev).repeat_interleave(kp.shape[0])
 
+        # capture/drop_edge_types are analysis-only passthroughs: both default
+        # to None, so training behaviour is unchanged. They exist so the edge
+        # ablation can be measured in the same units as the validation loss
+        # the training run reported, rather than in some separate action-space
+        # distance that would not be comparable to it.
         flow = self.denoise_step(live_pcd, live_grip, demos, action_pos,
-                                 action_id, timestep=timestep, history=history)
+                                 action_id, timestep=timestep, history=history,
+                                 capture=capture, drop_edge_types=drop_edge_types)
         pred_delta = flow[:, :3] + flow[:, 3:6]
         target_delta = (target_kp - noisy_kp).reshape(-1, 3)
 
