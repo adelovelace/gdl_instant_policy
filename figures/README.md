@@ -1,0 +1,20 @@
+# Figures
+
+Vector sources (`.svg`) and 2x raster exports (`.png`) for the three diagrams, plus
+the LaTeX-rendered pair used in the report.
+
+| File | What it shows | Where it is used |
+|---|---|---|
+| `fig1_graph_architecture.*` | The three graph transformers (sigma, phi, psi), their node types and the `to` / `ctx` / `hist` / `act` relations. Extension A's `hist` relation is the dashed orange edge. | deck slide `graph`; same content as Figure 1 of the report |
+| `fig2_loss_decomposition.*` | Dumbbell on a log axis: flow term vs gripper term for each of the four variants. Shows the ~3-orders-of-magnitude imbalance and that Extension A's gain sits almost entirely in the gripper term. | deck slide `res-val`; panel (a) of Figure 2 of the report |
+| `fig3_attention_lag.*` | Where the `hist` relation attends, by lag, for the `history` variant: share of attention mass and share of argmax picks. | deck slide `attention`; panel (c) of Figure 2 of the report |
+| `report_figures.pdf` | The two report figures as LaTeX renders them (TikZ + pgfplots), at final column width. | `report/report.tex` |
+
+The `.svg` files are the authoritative source — they are the exact markup embedded in
+the deck slides. To regenerate a `.png`, open the `.svg` in a browser at its native
+viewBox size and screenshot at 2x device scale.
+
+Palette: `#2F6FED` (blue) and `#E8833A` (orange) on `#EAEDE6` / `#F7F8F4` surfaces.
+Checked for CVD separation (worst adjacent pair: deltaE 30.6 protan, 30.3 tritan);
+the orange falls below 3:1 contrast against the surface, which is why every orange
+mark carries a direct value label rather than relying on colour alone.
