@@ -1,0 +1,735 @@
+\documentclass{gdl}
+
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,shapes.geometric}
+
+\definecolor{ink}{HTML}{11182A}
+\definecolor{accentblue}{HTML}{2F6FED}
+\definecolor{accentorange}{HTML}{E8833A}
+\definecolor{rulegrey}{HTML}{B9BFB4}
+
+% Shared look for the graph diagrams and the plots, so the figures read as one
+% system rather than as three unrelated pictures.
+\tikzset{
+  scenenode/.style={circle, draw=ink, fill=ink!8, minimum size=3.4mm, inner sep=0pt, line width=.35pt},
+  gripnode/.style={rectangle, draw=accentblue, fill=accentblue!12, minimum size=3.2mm, inner sep=0pt, line width=.5pt},
+  demonode/.style={rectangle, draw=ink!55, fill=white, minimum size=2.6mm, inner sep=0pt, line width=.35pt},
+  actnode/.style={diamond, draw=accentorange, fill=accentorange!15, minimum size=3.4mm, inner sep=0pt, line width=.5pt},
+  rel/.style={-{Stealth[length=1.5mm]}, line width=.4pt, draw=ink!65},
+  relctx/.style={-{Stealth[length=1.5mm]}, line width=.4pt, draw=ink!45},
+  relhist/.style={-{Stealth[length=1.5mm]}, line width=.6pt, draw=accentorange, densely dashed},
+  relact/.style={-{Stealth[length=1.5mm]}, line width=.5pt, draw=accentorange},
+  stagebox/.style={rounded corners=1.2mm, draw=rulegrey, line width=.5pt},
+  lbl/.style={font=\scriptsize\sf, text=ink},
+  tinylbl/.style={font=\tiny\sf, text=ink!75},
+}
+
+\pgfplotsset{
+  plotbase/.style={
+    font=\scriptsize\sf, axis lines=left,
+    tick align=outside, tick style={draw=ink!45, line width=.4pt},
+    axis line style={draw=ink!55, line width=.4pt},
+    label style={font=\scriptsize\sf}, tick label style={font=\tiny\sf},
+    title style={font=\scriptsize\sf\bfseries, text=ink, yshift=1.5mm},
+    % Inside the plot area, not above it: at (0.5,1.06) the legend sat on top
+    % of the title in all three panels.
+    legend style={font=\tiny\sf, draw=none, fill=none, at={(0.03,0.97)},
+                  anchor=north west, legend columns=1, cells={anchor=west},
+                  /tikz/every even column/.append style={column sep=4pt}},
+    ymajorgrids, grid style={draw=ink!12, line width=.3pt},
+  }
+}
+
+% TODO: fill in before submitting
+\def\groupid{------}
+\def\projectid{------}
+
+\begin{document}
+
+\title{Instant Policy under a Reduced Training Budget: Reproduction,
+a History Subgraph, and Collision-Aware Pseudo-Demonstrations}
+
+% TODO: fill in your names and USI addresses before submitting
+\author{%
+Name1 Surname1, Name2 Surname2, Name3 Surname3\\
+\texttt{\{name1.surname1, name2.surname2, name3.surname3\}@usi.ch}
+}
+
+\begin{abstract}
+Instant Policy casts in-context imitation learning as diffusion over a
+heterogeneous graph that holds the current observation, a handful of
+demonstrations and the future actions in one structure, and is trained entirely
+on procedurally generated pseudo-demonstrations. We re-implement it in PyTorch
+Geometric and train four variants in a $2\times2$ design at $50$k gradient
+steps, which is $2\%$ of the budget reported by the authors, then evaluate them
+closed-loop in RLBench. We add two extensions: a \emph{history subgraph} that
+replaces the single current observation with a short temporal window, and
+\emph{collision-aware pseudo-demonstrations} that replace straight-line
+interpolation with detours around obstacles.
+
+Our results separate cleanly into what the reduced budget was sufficient for and
+what it was not. The history subgraph reduces held-out validation loss by
+$2.9\times$ at identical parameter count, and inference-time edge ablation shows
+it is strongly load-bearing: removing its edges raises validation loss by
+$986\%$. Its attention is near one-hot (normalised entropy $0.019$) and spread
+across the whole window rather than collapsed onto the most recent frame. Yet
+every variant scores $0/25$ on all four RLBench tasks, and the history variants
+end up \emph{further} from the target than the baseline. The same ablation
+explains why: removing the demonstration edges changes validation loss by only
+$-5\%$ to $-11\%$ in three of four variants, so the in-context mechanism --- the
+paper's central contribution --- is essentially untrained at this budget. The
+collision-aware generator removes $89\%$ of obstacle penetrations from the
+training data but cannot be assessed closed-loop, because the policy never
+approaches objects closely enough to collide. We argue that the dominant failure
+is a loss-balance problem rather than a representational one, and propose
+concrete follow-ups.
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+
+Behaviour cloning works well when a task is fixed and demonstrations are
+plentiful, but it has to be redone for every new task. In-context imitation
+learning (ICIL) asks for something stronger: a single network that, shown one or
+two demonstrations of a task it has never seen, imitates it immediately with no
+gradient updates. The task is specified by the \emph{input}, not by the weights.
+
+Instant Policy~\cite{vosylius2025instant} is a recent ICIL method for robot
+manipulation whose contribution is representational. It places the current
+observation, the provided demonstrations and the as-yet-unknown future actions
+into one heterogeneous graph, and treats action prediction as a diffusion
+process over the nodes that represent future end-effector poses. Because the
+graph makes the relationships between ``what I see now'', ``what the
+demonstrator did'' and ``what I should do next'' explicit as typed edges, the
+authors can train the whole thing on \emph{pseudo-demonstrations}: procedurally
+generated trajectories in simulated scenes of arbitrary objects, with no real
+robot data and no task labels at all.
+
+This project reproduces that method and probes it. Our contributions are:
+
+\begin{itemize}
+\item A from-scratch PyTorch Geometric re-implementation of the three-stage
+graph-diffusion architecture, trained in a $2\times 2$ design (history window
+$\times$ collision-aware data) at a fixed $50$k steps per variant.
+\item \textbf{Extension A}, a history subgraph that lifts the method's Markov
+assumption by connecting a window of past local graphs through a dedicated
+temporal relation.
+\item \textbf{Extension B}, a collision-aware pseudo-demonstration generator
+that inserts detours around obstacles instead of interpolating through them.
+\item A mechanistic evaluation --- inference-time edge ablation and attention
+analysis --- that identifies \emph{which} part of the architecture trained and
+which did not, and thereby explains an otherwise puzzling result.
+\end{itemize}
+
+We state the headline outcome plainly. We did not reproduce the paper's
+quantitative results: at $2\%$ of its training budget we obtain $0\%$ success on
+all tasks against the $23$--$98\%$ the authors report. We did, however, obtain an
+informative negative result. Extension A demonstrably works on the quantity it
+can affect and is heavily used by the trained network, while the in-context
+pathway that would make any of it task-relevant is shown to be inert. That
+diagnosis, rather than the success rate, is what we consider the result of this
+work.
+
+\section{Related works}
+
+Instant Policy sits at the intersection of three lines of work.
+
+\textbf{One-shot and in-context imitation.} Learning to imitate from a single
+demonstration has been approached through meta-learning~\cite{finn2017one} and
+through architectures that attend over a demonstration at test
+time~\cite{duan2017one}. More recently, \citet{dipalo2024keypoint} obtain ICIL by
+encoding demonstrations as text-like keypoint tokens consumed by a large
+pre-trained transformer. Instant Policy instead builds the inductive bias into a
+graph and trains from scratch on synthetic data.
+
+\textbf{Graph neural networks.} The message-passing
+formulation~\cite{gilmer2017neural} underlies the architecture; the specific
+layer used is the graph transformer of \citet{shi2021masked}, applied
+per-relation and aggregated over relations, and the implementation relies on
+PyTorch Geometric~\cite{fey2019fast}. Point clouds are abstracted to a small set
+of nodes with PointNet++-style set abstraction~\cite{qi2017pointnet} over
+features from a frozen occupancy network~\cite{mescheder2019occupancy}.
+
+\textbf{Diffusion for control.} Diffusion models~\cite{ho2020denoising} with
+deterministic DDIM sampling~\cite{song2021denoising} were brought to visuomotor
+policies by Diffusion Policy~\cite{chi2023diffusion}. Instant Policy predicts a
+flow field in the sense of flow matching~\cite{lipman2023flow} rather than
+$\epsilon$-noise, and projects the result back onto $SE(3)$ with the
+least-squares alignment of \citet{arun1987least}. Evaluation uses
+RLBench~\cite{james2020rlbench} on CoppeliaSim~\cite{rohmer2013vrep}.
+
+\section{Method}
+
+\subsection{The original formulation}
+
+An observation is a segmented point cloud expressed in the end-effector frame
+together with the binary gripper state. Three graphs are built and processed by
+three sequential heterogeneous graph transformers.
+
+The \emph{local} graph $G_\ell$ represents one instant: $M$ scene nodes obtained
+by set abstraction over the $2048$-point cloud, and $6$ gripper keypoint nodes at
+a fixed geometric configuration. The transformer $\sigma$ exchanges messages
+between them, producing a single embedding per instant. Crucially, because the
+cloud is in the end-effector frame, $\sigma$ sees relative geometry only --- this
+is what allows a policy trained on arbitrary synthetic objects to be applied to
+unseen ones.
+
+The \emph{context} graph $G_c$ connects the current local graph to the local
+graphs of the $N$ demonstrations, each subsampled to $L$ waypoints, through a
+\texttt{ctx} relation. The transformer $\phi$ here is the in-context mechanism:
+it is where ``which task am I being asked to do'' must be inferred.
+
+The \emph{action} graph $G_a$ adds $T$ future action nodes, each itself a set of
+$6$ keypoints, connected to the context-conditioned present. The transformer
+$\psi$ predicts, for every action keypoint, a flow vector decomposed into
+translation and rotation components. Keypoints are moved along that flow and the
+displaced sets are projected back to rigid transforms by SVD, so predictions
+remain valid $SE(3)$ elements by construction rather than by penalty. Repeating
+this for a few DDIM steps denoises an initially canonical action trajectory into
+a predicted one.
+
+Training needs no demonstrations of real tasks. Random objects are posed in a
+scene, a gripper trajectory to a randomly chosen grasp is generated, and several
+such trajectories for the same scene become a pseudo-task whose ``demonstrations''
+and ``query'' are drawn from the same generator.
+
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[node distance=0pt]
+
+% Boxes are drawn with `fit` on the background layer, so a stage box always
+% contains its contents whatever the node coordinates end up being.
+
+% ---------- sigma ----------
+\begin{scope}[local bounding box=SIG]
+  % phantoms pin every stage to the same vertical extent, so the boxes,
+  % the captions under them and the arrows between them all line up
+  \node[inner sep=0pt,outer sep=0pt] at (1.2,2.05) {};
+  \node[inner sep=0pt,outer sep=0pt] at (1.2,-1.45) {};
+  \node[lbl,text=ink!70] (sl) at (1.2,1.95) {$M{=}16$ scene nodes};
+  \node[scenenode] (s1) at (0.45,1.35) {};
+  \node[scenenode] (s2) at (1.20,1.52) {};
+  \node[scenenode] (s3) at (1.95,1.28) {};
+  \node[gripnode]  (g1) at (0.60,0.25) {};
+  \node[gripnode]  (g2) at (1.20,0.10) {};
+  \node[gripnode]  (g3) at (1.80,0.25) {};
+  \foreach \a in {s1,s2,s3}{\foreach \b in {g1,g2,g3}{\draw[rel,opacity=.45] (\a)--(\b);}}
+  \draw[rel] (g1)--(g2); \draw[rel] (g2)--(g3);
+  \node[tinylbl] at (2.30,0.80) {\texttt{to}};
+  \node[lbl,text=accentblue] (gl) at (1.2,-0.40) {$6$ gripper keypoints};
+\end{scope}
+\begin{scope}[on background layer]
+  \node[stagebox,fit=(SIG),inner sep=2.5mm] (SIGB) {};
+\end{scope}
+\node[lbl,font=\scriptsize\sf\bfseries,below=1.5mm of SIGB] {$\sigma$ \;\textemdash\; one instant};
+
+% ---------- phi ----------
+\begin{scope}[shift={(4.0,0)},local bounding box=PHI]
+  % phantoms pin every stage to the same vertical extent, so the boxes,
+  % the captions under them and the arrows between them all line up
+  \node[inner sep=0pt,outer sep=0pt] at (1.35,2.05) {};
+  \node[inner sep=0pt,outer sep=0pt] at (1.35,-1.45) {};
+  \node[lbl,text=ink!70] at (1.35,1.95) {$N{=}2$ demos $\times$ $L{=}10$ waypoints};
+  \foreach \i in {0,...,5}{\node[demonode] (d1\i) at (0.35+0.40*\i,1.48) {};}
+  \foreach \i in {0,...,5}{\node[demonode] (d2\i) at (0.35+0.40*\i,1.10) {};}
+  \node[gripnode] (p1) at (1.15,0.30) {};
+  \node[gripnode] (p2) at (1.55,0.30) {};
+  \foreach \i in {0,...,5}{\draw[relctx,opacity=.5] (d1\i)--(p1); \draw[relctx,opacity=.5] (d2\i)--(p2);}
+  \node[tinylbl] at (2.52,0.95) {\texttt{ctx}};
+  \foreach \i/\t in {0/{$t{-}3$},1/{$t{-}2$},2/{$t{-}1$}}{
+    \node[gripnode,fill=accentorange!14,draw=accentorange] (h\i) at (0.55+0.55*\i,-0.55) {};
+    \node[tinylbl,text=accentorange,below=0.4mm] at (h\i) {\t};}
+  \draw[relhist] (h0)--(h1); \draw[relhist] (h1)--(h2);
+  \draw[relhist] (h2) to[bend right=20] (p1);
+  \node[tinylbl,text=accentorange] at (2.40,-0.35) {\texttt{hist}};
+  \node[lbl,text=accentorange] at (1.35,-1.25) {\textbf{Extension A}};
+\end{scope}
+\begin{scope}[on background layer]
+  \node[stagebox,fit=(PHI),inner sep=2.5mm] (PHIB) {};
+\end{scope}
+\node[lbl,font=\scriptsize\sf\bfseries,below=1.5mm of PHIB] {$\phi$ \;\textemdash\; infer the task};
+
+% ---------- psi ----------
+\begin{scope}[shift={(9.3,0)},local bounding box=PSI]
+  % phantoms pin every stage to the same vertical extent, so the boxes,
+  % the captions under them and the arrows between them all line up
+  \node[inner sep=0pt,outer sep=0pt] at (1.35,2.05) {};
+  \node[inner sep=0pt,outer sep=0pt] at (1.35,-1.45) {};
+  \node[lbl,text=ink!70] at (1.35,1.95) {context-conditioned present};
+  \node[gripnode] (q1) at (1.15,1.35) {};
+  \node[gripnode] (q2) at (1.55,1.35) {};
+  \foreach \i in {0,...,7}{\node[actnode] (a\i) at (0.30+0.32*\i,0.20) {};}
+  \foreach \i in {0,...,7}{\draw[relact,opacity=.5] (q1)--(a\i);}
+  \node[tinylbl] at (2.62,0.85) {\texttt{act}};
+  \node[lbl,text=accentorange] at (1.35,-0.35) {$T{=}8$ action nodes};
+  \node[lbl,text=ink!70,align=center] at (1.35,-1.05)
+       {flow $\rightarrow$ SVD $\rightarrow$ $SE(3)$};
+\end{scope}
+\begin{scope}[on background layer]
+  \node[stagebox,fit=(PSI),inner sep=2.5mm] (PSIB) {};
+\end{scope}
+\node[lbl,font=\scriptsize\sf\bfseries,below=1.5mm of PSIB] {$\psi$ \;\textemdash\; denoise actions};
+
+\draw[-{Stealth[length=2mm]},line width=.7pt,draw=ink!60] (SIGB.east)--(PHIB.west);
+\draw[-{Stealth[length=2mm]},line width=.7pt,draw=ink!60] (PHIB.east)--(PSIB.west);
+
+\end{tikzpicture}
+\caption{The three heterogeneous graph transformers, applied in sequence. Each
+relation (\texttt{to}, \texttt{ctx}, \texttt{hist}, \texttt{act}) owns its own
+attention parameters, which is what makes a single relation removable at
+inference --- the basis of \autoref{fig:results}(b). Extension A adds the
+dashed \texttt{hist} relation, deliberately kept separate from \texttt{ctx} so
+that ``what the demonstrator did'' and ``what I just did'' are not forced
+through shared weights. Edges are drawn sparsely for legibility; the context
+and action relations are in fact dense.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Extension A: history subgraph}
+
+The formulation above is Markovian: the action depends on the current
+observation and the demonstrations only. The authors name this as a limitation,
+and it is a real one in two ways. First, the gripper state is not always
+inferable from one frame --- whether an object is held may be invisible when the
+gripper occludes it. Second, in multi-stage tasks the correct next motion depends
+on which stage has already been completed, which a single frame does not reveal.
+
+We replace the single current local graph with a window of the $H$ most recent
+local graphs. Each past observation, stored with the pose at which it was taken,
+is re-expressed in the current end-effector frame, so the window is
+geometrically consistent. The past gripper nodes are connected to the present
+through a \emph{dedicated} relation \texttt{(gripper, hist, gripper)}, separate
+from \texttt{ctx}. This separation is the design choice we consider important:
+reusing \texttt{ctx} for both would force one set of attention parameters to
+serve two semantically different jobs --- ``what the demonstrator did'' and ``what
+I myself just did'' --- and to disentangle them from node features alone. Keeping
+them separate costs two extra weight matrices per layer and makes the temporal
+pathway independently measurable, which we exploit in
+\autoref{sec:mechanistic}.
+
+Parameter count is unchanged across variants ($139.0$M, $285$ tensors, identical
+key sets), because the relation-specific matrices exist in all variants and are
+simply unused when $H=1$. Any difference between variants therefore cannot be
+attributed to capacity.
+
+\subsection{Extension B: collision-aware pseudo-demonstrations}
+
+The pseudo-demonstration generator interpolates between waypoints, so trajectories
+pass straight through obstacles. A policy trained on such data is being taught
+that penetrating objects is normal behaviour. We add a collision check at
+generation time and, where a segment intersects scene geometry, insert a detour
+waypoint displaced along the contact normal until the segment is free.
+
+Our scenes are built from \texttt{trimesh} primitives (boxes, cylinders,
+spheres) with randomised size, pose and clutter, rather than from the large mesh
+dataset the authors use. This is a deviation forced by data availability, and it
+cuts both ways: it reduces object realism, but it gives exact analytic collision
+geometry, which is what makes Extension B measurable at all.
+
+\section{Implementation}
+
+Everything was re-implemented from the paper; no author code was used in the
+training or evaluation path. The authors' released weights were downloaded and
+verified by checksum but could not be evaluated: the released policy ships a
+compiled extension built for Python $3.10$, while our RLBench container is
+Python $3.8$. We report this as a gap rather than working around it.
+
+The project is split across two machines by necessity. The GPU cluster available
+to us runs CentOS~7 with no container runtime accessible to our account and
+therefore cannot run CoppeliaSim; the only machine that can run the simulator is
+an Apple-silicon laptop, under \texttt{linux/amd64} emulation in Docker. Training
+therefore happens exclusively on the cluster and evaluation exclusively on the
+laptop. Inconvenient as this is, it has one benefit worth noting: the training
+code never imports RLBench, so no simulator-side bug can contaminate a training
+result.
+
+\subsection{Datasets}
+
+Pseudo-demonstrations were generated locally in two variants from identical
+scene seeds, so that Extension B is the only difference between them
+(\autoref{tab:data}). The collision-aware generator removes $89.2\%$ of
+penetrating trajectories, inserting $2404$ detours over $4000$ pseudo-tasks. This
+is a dataset-level result for Extension B and is independent of anything the
+policy later does.
+
+\begin{table}[h]
+\small\sf\centering
+\caption{Pseudo-demonstration datasets. $4000$ tasks, $3$ trajectories each,
+$10$ waypoints, $8$ objects per scene, $2048$ points per cloud.}
+\begin{tabular}{l c c}
+\toprule
+ & \texttt{vanilla} & \texttt{collision}\\
+\midrule
+Colliding trajectories & $13.76\%$ & $1.49\%$\\
+Mean colliding fraction & $0.0320$ & $0.0016$\\
+Detour waypoints inserted & $0$ & $2404$\\
+\bottomrule
+\end{tabular}
+\label{tab:data}
+\end{table}
+
+\subsection{Hyperparameters}
+
+Architectural hyperparameters are taken from the paper's appendix: hidden width
+$1024$, $16$ attention heads of $64$ dimensions, $2$ layers per transformer,
+$M=16$ scene nodes with $512$-dimensional features, $N=2$ demonstrations,
+$L=10$ waypoints, $T=8$ predicted actions, $2048$ points, and $D=10$ frequencies
+for the sinusoidal edge encodings. Two values are deliberately ours: a learning
+rate of $10^{-4}$ rather than $10^{-5}$, and $50$k steps rather than $2.5$M.
+Both follow from the budget --- at $2\%$ of the steps, the paper's learning rate
+would leave the model far from convergence --- and both are held identical across
+all four variants, which is the condition the comparison actually requires.
+Optimisation uses AdamW with gradient accumulation over $4$ samples, since
+heterogeneous graphs of varying size do not batch naturally.
+
+\subsection{Experimental setup}
+
+Training ran on one NVIDIA A100 ($40$\,GB). Closed-loop evaluation ran in
+RLBench with the \texttt{EndEffectorPoseViaPlanning} arm mode and a discrete
+gripper. We initially used inverse kinematics, but it cannot execute
+waypoint-scale displacements and failed on every rollout; the predicted step
+sizes were verified against demonstration waypoint spacing
+($0.085$--$0.119$\,m predicted versus $0.085$\,m mean) to confirm the executor
+rather than the policy was at fault.
+
+Four tasks were evaluated, two single-stage (\texttt{lamp\_on},
+\texttt{open\_microwave}) and two multi-stage (\texttt{put\_rubbish\_in\_bin},
+\texttt{phone\_on\_base}), $25$ rollouts each. Three conditions make the
+comparison paired: the environment RNG is reseeded immediately before each
+\texttt{reset()} so rollout $i$ presents the same scene to every variant; the
+task list and order are identical; and the in-context demonstrations are
+collected once and cached on disk.
+
+That last point deserves emphasis as a reproducibility finding. RLBench
+generates demonstrations with a sampling-based planner whose RNG is not reached
+by \texttt{numpy}'s global seed: collecting twice from the same seed in one
+process gave us two demonstrations of $103$ and $64$ frames with final gripper
+poses $1.2$\,m apart. Had we collected per variant, each variant would have been
+scored against different demonstrations --- that is, asked to do a different task
+--- and no difference between variants would have meant anything. With cached
+contexts, repeating a whole variant reproduced it bit-for-bit, including every
+per-rollout record. We note that the planner is given a $10$\,ms budget per
+attempt, so this reproducibility holds under comparable system load rather than
+unconditionally.
+
+\subsection{Computational requirements}
+
+Training the four variants took approximately $38$ GPU-hours in total
+($\approx 9$\,h for $H{=}1$, $\approx 10$\,h for $H{=}4$), sequentially within a
+single $48$-hour job, with a $120$\,GB memory allocation. Closed-loop evaluation
+cost $0.43$\,s per environment step under emulation, or roughly $45$ minutes per
+variant for $4$ tasks $\times\,25$ rollouts; caching demonstrations cut per-task
+cost by up to $5.7\times$. The mechanistic analysis is CPU-only and took
+$\approx 100$ minutes for all four checkpoints.
+
+\section{Results}
+
+\subsection{Held-out validation}
+
+\autoref{tab:val} reports loss on pseudo-demonstration tasks held out
+\emph{by task}, so no validation scene appears in training. The history window
+reduces total loss by $2.9$--$3.1\times$, and the effect replicates across both
+datasets, giving two independent pairings
+(\texttt{baseline}$\to$\texttt{history} and
+\texttt{collision}$\to$\texttt{full}).
+
+The decomposition is what matters. The gripper term is $99\%$ of the total loss,
+and it is where essentially all of the improvement lies. The flow term, which
+alone determines where the arm goes, is three orders of magnitude smaller and
+improves by only $20$--$54\%$. A reader shown only the \texttt{loss} column would
+conclude that Extension A transformed the policy; the decomposition shows it
+transformed the easy part of a badly balanced objective.
+
+\begin{table}[h]
+\small\sf\centering
+\caption{Held-out validation loss ($160$ batches, noise levels pinned as during
+training). All variants have $139.0$M parameters.}
+\begin{tabular}{l c c c c}
+\toprule
+Variant & $H$ & loss & flow & grip\\
+\midrule
+\texttt{baseline}  & 1 & $0.2317$ & $0.00143$ & $0.2303$\\
+\texttt{collision} & 1 & $0.2281$ & $0.00238$ & $0.2258$\\
+\midrule
+\texttt{history}   & 4 & $0.0778$ & $0.00115$ & $0.0767$\\
+\texttt{full}      & 4 & $\mathbf{0.0731}$ & $\mathbf{0.00110}$ & $0.0720$\\
+\bottomrule
+\end{tabular}
+\label{tab:val}
+\end{table}
+
+Because the datasets differ, \texttt{baseline} and \texttt{collision} are not
+directly comparable to each other; only the two $H{=}1 \to H{=}4$ pairings are.
+
+
+\begin{figure*}[t]
+\centering
+% (a) the two loss terms as a dumbbell: a log axis with bars anchors them at
+% the top, which reads as though the quantity hangs from 1.0. Markers joined by
+% the gap they span show the same imbalance without that artefact.
+\begin{tikzpicture}
+\begin{axis}[plotbase, ymode=log, ymin=0.0006, ymax=0.9,
+  xmin=0.4, xmax=4.6, width=5.5cm, height=4.3cm,
+  xtick={1,2,3,4}, xticklabels={baseline,collision,history,full},
+  xticklabel style={rotate=28, anchor=east},
+  ylabel={validation loss (log)},
+  legend style={at={(0.97,0.97)}, anchor=north east},
+  title={(a) 99\% of the loss is gripper}]
+\foreach \x/\lo/\hi in {1/0.00143/0.2303, 2/0.00238/0.2258, 3/0.00115/0.0767, 4/0.00110/0.0720}
+  {\edef\tmp{\noexpand\draw[ink!35,line width=2.2pt] (axis cs:\x,\lo)--(axis cs:\x,\hi);}\tmp}
+\addplot[only marks,mark=*,mark size=1.9pt,color=accentblue] coordinates
+  {(1,0.00143) (2,0.00238) (3,0.00115) (4,0.00110)};
+\addplot[only marks,mark=*,mark size=1.9pt,color=ink] coordinates
+  {(1,0.2303) (2,0.2258) (3,0.0767) (4,0.0720)};
+\legend{flow, grip}
+\end{axis}
+\end{tikzpicture}
+\hfill
+% (b) edge ablation
+\begin{tikzpicture}
+\begin{axis}[plotbase, ybar, bar width=5pt, ymin=-150, ymax=1250,
+  enlarge x limits=0.18, width=5.5cm, height=4.3cm,
+  symbolic x coords={baseline,collision,history,full},
+  xtick={baseline,collision,history,full},
+  xticklabel style={rotate=28, anchor=east},
+  ylabel={change in val.\ loss (\%)},
+  nodes near coords, nodes near coords style={font=\tiny\sf, text=ink!75,
+    /pgf/number format/.cd, fixed, precision=0, assume math mode},
+  legend style={at={(0.03,0.80)}, anchor=north west},
+  title={(b) remove one relation}]
+\addplot[fill=accentorange,draw=none] coordinates
+  {(history,986) (full,735)};
+% labelled above the axis: at this scale the ctx bars are a few pixels
+% tall, which is the finding, but the numbers still have to be readable
+\addplot[fill=ink!35,draw=none,
+         nodes near coords align={above}] coordinates
+  {(baseline,-5.2) (collision,-1.8) (history,-11.4) (full,73.6)};
+\draw[ink!55,line width=.4pt] (axis cs:baseline,0) -- (axis cs:full,0);
+\legend{$-$\,\texttt{hist}, $-$\,\texttt{ctx}}
+\end{axis}
+\end{tikzpicture}
+\hfill
+% (c) attention lag profile
+\begin{tikzpicture}
+\begin{axis}[plotbase, ybar, bar width=6pt, ymin=0, ymax=92,
+  enlarge x limits=0.28, width=5.5cm, height=4.3cm,
+  symbolic x coords={lag 1,lag 2,lag 3},
+  xtick=data,
+  ylabel={$\arg\max$ selections (\%)},
+  title={(c) which past frame is read}]
+\addplot[fill=accentblue,draw=none] coordinates {(lag 1,29) (lag 2,18) (lag 3,53)};
+\addplot[fill=accentorange,draw=none] coordinates {(lag 1,46) (lag 2,13) (lag 3,41)};
+\legend{history, full}
+\end{axis}
+\end{tikzpicture}
+\caption{The three measurements the discussion rests on.
+\textbf{(a)} The gripper term is roughly $150\times$ the flow term, on a log
+axis; the history variants cut the dominant term and barely move the one that
+decides where the arm goes.
+\textbf{(b)} Removing the \texttt{hist} relation from a trained model is
+catastrophic ($+986\%$, $+735\%$), while removing the demonstration context is
+not --- in three of four variants the model is marginally \emph{better} without
+it, which is the evidence that in-context conditioning never trained.
+\textbf{(c)} Attention over the history window does not collapse onto the most
+recent frame: the oldest frame in the window takes the largest share of
+selections in \texttt{history}. The $H{=}1$ variants have no \texttt{hist}
+relation to remove, so (b) shows only their \texttt{ctx} bar.}
+\label{fig:results}
+\end{figure*}
+
+\subsection{Closed-loop evaluation}
+
+Every variant scored $0/25$ on every task: $16$ cells, no successes. Wilson
+intervals on a column of zeros carry no information, so we report a graded
+surrogate --- the closest the gripper came to its target during an episode ---
+alongside the rate at which the motion planner refused a commanded pose
+(\autoref{tab:rlbench}). Re-running \texttt{baseline} unchanged reproduced it to
+within $0.4$\,cm, which is the noise floor against which these differences
+should be read.
+
+\begin{table}[h]
+\small\sf\centering
+\caption{RLBench, $25$ paired rollouts per cell. Closest approach (median, cm;
+lower is better) and blocked rollouts out of $25$. Success was $0/25$
+everywhere. Paper's pseudo-demonstration-only success at $2.5$M steps shown for
+scale.}
+\begin{tabular}{l c c c c}
+\toprule
+ & \texttt{lamp} & \texttt{micro} & \texttt{rubbish} & \texttt{phone}\\
+\midrule
+\multicolumn{5}{l}{\textit{closest approach, cm}}\\
+\texttt{baseline}  & $\mathbf{12.6}$ & $23.1$ & $\mathbf{46.4}$ & $\mathbf{49.4}$\\
+\texttt{history}   & $20.0$ & $35.9$ & $56.3$ & $58.3$\\
+\texttt{collision} & $24.4$ & $\mathbf{7.7}$  & --- & ---\\
+\texttt{full}      & $20.0$ & $35.0$ & $56.7$ & $59.7$\\
+\midrule
+\multicolumn{5}{l}{\textit{blocked rollouts}}\\
+\texttt{baseline}  & $5$ & $16$ & $25$ & $25$\\
+\texttt{history}   & $12$ & $25$ & $25$ & $25$\\
+\texttt{collision} & $18$ & $17$ & $25$ & $25$\\
+\texttt{full}      & $11$ & $25$ & $25$ & $25$\\
+\midrule
+paper, $2.5$M steps & $0.42$ & $0.23$ & $0.97$ & $0.98$\\
+\bottomrule
+\end{tabular}
+\label{tab:rlbench}
+\end{table}
+
+Three observations. First, the history variants are consistently \emph{worse} at
+approaching the target --- the opposite of what \autoref{tab:val} predicts, and
+by $15$--$30\times$ the noise floor. Second, both multi-stage tasks are saturated
+at $25/25$ blocked with a $46$--$60$\,cm closest approach: the policy commands an
+unreachable pose immediately and never approaches, so these two tasks carry no
+signal, and Extension A's intended showcase produced nothing measurable. Third,
+arm collisions and gripper contacts were zero in all $16$ cells. This is not a
+measurement artefact --- we verified the collision tracker with a positive
+control, teleporting a shape onto the gripper and confirming detection --- but a
+consequence of the policy never getting close enough to collide. Extension B's
+target metric is therefore unmeasurable here, and its evidence rests on
+\autoref{tab:data}.
+
+\subsection{Mechanistic analysis}
+\label{sec:mechanistic}
+
+A $0\%$ success rate is uninformative on its own, so we instrumented the trained
+networks directly. Because each relation has its own parameters, a relation can
+be removed at inference on fixed weights, which measures its contribution
+without training anything (\autoref{tab:ablate}).
+
+\begin{table}[h]
+\small\sf\centering
+\caption{Inference-time edge ablation: change in held-out validation loss when a
+relation is removed from the trained model.}
+\begin{tabular}{l c c}
+\toprule
+Variant & $-$\texttt{hist} edges & $-$\texttt{ctx} edges\\
+\midrule
+\texttt{baseline}  & n/a & $-5.2\%$\\
+\texttt{collision} & n/a & $-1.8\%$\\
+\texttt{history}   & $\mathbf{+986\%}$ & $-11.4\%$\\
+\texttt{full}      & $\mathbf{+735\%}$ & $+73.6\%$\\
+\bottomrule
+\end{tabular}
+\label{tab:ablate}
+\end{table}
+
+The temporal pathway is emphatically load-bearing: removing it does not merely
+undo the gain but leaves the model $3.6\times$ worse than the baseline it was
+built from, meaning the network reorganised around it rather than treating it as
+optional side information.
+
+Attention over that relation is near one-hot --- normalised entropy $0.019$
+(\texttt{history}) and $0.023$ (\texttt{full}), against $0.481$ for
+\texttt{ctx} --- so each gripper keypoint reads exactly one past frame. The
+obvious worry is that it always reads the most recent frame, which would make
+the window decorative. It does not: attention mass divides $35\%/26\%/39\%$ over
+lags $1/2/3$ in \texttt{history}, with the \emph{oldest} frame taking the
+largest share of $\arg\max$ selections ($53\%$). Different keypoints select
+different lags, and the window is used across its depth.
+
+The \texttt{ctx} column is the finding that reframes everything else. Removing
+the demonstrations entirely --- the mechanism that is supposed to specify the
+task --- changes validation loss by $-5.2\%$, $-1.8\%$ and $-11.4\%$ in three of
+four variants. In those three the model is marginally \emph{better off} without
+its context. Only \texttt{full} shows real dependence. At $50$k steps, in-context
+conditioning has not trained.
+
+\subsection{A retracted intermediate result}
+
+We record one methodological failure, because it bears on how the other numbers
+should be read. An earlier version of this analysis used $16$ validation batches
+and found a clean split: the $H{=}1$ variants predicted motion better without
+demonstrations while the $H{=}4$ variants predicted it worse, suggesting the
+history window was what enabled context use. At $160$ batches every sign
+reversed. The ablation differences in \autoref{tab:ablate} that we do report are
+one to two orders of magnitude larger than that sampling variation, and the
+attention statistics are direct measurements rather than differences of noisy
+means; the retracted claim was neither.
+
+We also discarded a first attention metric. We had reported the share of summed
+attention weight falling on each relation, until we verified that
+$\sum \alpha$ equals (destination nodes $\times$ heads) exactly for every
+relation, because the graph transformer normalises within each relation
+separately. That ``share'' measured graph structure, not importance. Relative
+importance across relations is what the ablation measures; attention can only
+report how selectively a relation is read.
+
+\section{Discussion and conclusion}
+
+Taken together the results tell a coherent story that neither the validation
+table nor the simulator results tell alone.
+
+The representation works as designed. Extension A's temporal relation is used
+heavily, selectively, and across the full window; its contribution to the
+objective is enormous; and it achieves this at identical parameter count, so the
+gain is structural rather than a capacity artefact. We consider this a positive
+reproduction of a design principle, independent of task success.
+
+The objective, however, is badly balanced, and this is our main critique of the
+setup as we implemented it. The gripper term is roughly $150\times$ the flow term
+in magnitude, so gradient descent is overwhelmingly optimising binary
+open/closed prediction. A temporal window makes that term nearly trivial --- the
+gripper state at $t$ is usually the state at $t-1$, and near-one-hot attention
+onto a single past frame is precisely the mechanism a copy would require. The
+$2.9\times$ ``improvement'' is therefore largely the model discovering a shortcut
+on the dominant term. That it simultaneously got \emph{worse} at closed-loop
+reaching is then much less surprising.
+
+Meanwhile the part that would make the policy task-aware did not train. If
+removing the demonstrations barely changes the loss, the network is not using
+them, and a policy that is not conditioned on its context cannot do in-context
+imitation --- it can only execute a generic approach-and-close motion, which is
+exactly the behaviour we observe. The closed-loop comparison between
+\texttt{history} and \texttt{baseline} is thus a comparison between two policies
+that are both failing at the same prior step, which is why a large validation
+gap produced no benefit in the simulator.
+
+\paragraph{Limitations.} The training budget is $2\%$ of the original and is the
+dominant limitation; no conclusion here should be read as a claim about Instant
+Policy at full scale. Our pseudo-demonstrations use geometric primitives rather
+than a mesh dataset, a domain gap to RLBench's task geometry that makes every
+closed-loop number a zero-shot transfer result. We evaluate $25$ rollouts on four
+tasks, two of which proved saturated. The authors' released weights were not
+evaluated, so we have no same-pipeline reference point. Our success rates come
+from a planning-based executor whose failures we classify as policy behaviour,
+which is defensible but not identical to the authors' setup.
+
+\paragraph{Proposed extensions.} Several follow-ups are implied directly by the
+measurements rather than by speculation. (i)~\emph{Reweight the objective.} The
+flow and gripper terms should be normalised to comparable scale, or the gripper
+term down-weighted; the $150\times$ imbalance we measured is a plausible root
+cause of the entire result and is cheap to test. (ii)~\emph{Supervise the
+context pathway directly.} An auxiliary objective that requires identifying
+which demonstration a query came from would force $\phi$ to use its context
+early, instead of leaving it to emerge after millions of steps.
+(iii)~\emph{Adaptive temporal windows.} Given that attention is near one-hot and
+prefers the oldest available frame, a fixed dense window is wasteful; dilated or
+learned lag selection would reach further back at the same cost, which is a
+genuine architectural question this measurement raises. (iv)~\emph{Warm-start the
+window.} At episode start the window is only partly filled, so an $H{=}4$ policy
+briefly behaves as $H{=}1$ and then changes regime exactly where the trajectory
+is committed; we implemented a fix but were unable to evaluate it within our
+compute budget, and it remains a plausible partial explanation for Extension A's
+closed-loop deficit. (v)~\emph{Evaluate Extension B where it can bind,} in dense
+clutter and with a policy that actually reaches objects; its $89\%$ reduction in
+training-data collisions is real but currently untestable downstream.
+
+\paragraph{Conclusion.} We reproduced the architecture of Instant Policy but not
+its results, and used ablation and attention analysis to locate the reason
+precisely: at a severely reduced budget the in-context mechanism remains
+untrained while a badly balanced objective rewards a temporal shortcut. The
+history subgraph is a sound extension by every internal measure we could apply,
+and we expect it to pay off once the context pathway works; the collision-aware
+generator improves the data demonstrably and awaits a policy competent enough to
+be measured against it.
+
+% Bibliography
+\bibliography{bibliography}
+\bibliographystyle{unsrtnat}
+\clearpage
+
+\end{document}
