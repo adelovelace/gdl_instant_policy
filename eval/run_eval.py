@@ -80,6 +80,11 @@ def parse_args(argv=None):
                         "1 replans every step and reacts fastest.")
     p.add_argument("--diffusion-steps", type=int, default=None,
                    help="override the denoising steps (training default: 4)")
+    p.add_argument("--warm-start-history", action="store_true",
+                   help="fill the history window with the first observation "
+                        "at episode start, instead of letting it fill over the "
+                        "first history_len-1 steps. No effect on a "
+                        "history_len=1 checkpoint.")
     p.add_argument("--demo-cache", default="runs/demos", metavar="DIR",
                    help="where processed in-context demonstrations are cached "
                         "(default runs/demos). Caching is required for a fair "
@@ -179,6 +184,7 @@ def _write_summary(out_dir, tag, args, obs_config, results, launch_s,
         "cameras": _describe(obs_config),
         "seed": args.seed,
         "demo_cache": args.demo_cache,
+        "warm_start_history": args.warm_start_history,
         "num_demos": args.num_demos,
         "launch_s": round(launch_s, 2),
         "wall_s": round(wall_s, 1),
@@ -310,7 +316,8 @@ def main(argv=None) -> int:
     if args.policy.endswith(".pt") or args.policy.startswith("gd:"):
         pol_kwargs = dict(exec_horizon=args.exec_horizon,
                           num_demos=args.num_demos,
-                          num_diffusion_steps=args.diffusion_steps)
+                          num_diffusion_steps=args.diffusion_steps,
+                          warm_start=args.warm_start_history)
     policy = build_policy(args.policy, action_shape, seed=args.seed, **pol_kwargs)
     needs_demos = hasattr(policy, "set_demos")
     print(f"history_len: {getattr(policy, 'history_len', 1)}"

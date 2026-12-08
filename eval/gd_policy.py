@@ -232,7 +232,8 @@ class GraphDiffusionPolicy(Policy):
 
     def __init__(self, checkpoint: str, action_shape: int = 8, seed: int = 0,
                  device: str = "cpu", exec_horizon: int = 8,
-                 num_demos: int = 2, num_diffusion_steps: Optional[int] = None):
+                 num_demos: int = 2, num_diffusion_steps: Optional[int] = None,
+                 warm_start: bool = False):
         if GraphDiffusion is None:
             raise RuntimeError("src/ip_graph is not importable; cannot build the policy")
         self.model = GraphDiffusion.load_from_checkpoint(checkpoint, device=device)
@@ -242,6 +243,7 @@ class GraphDiffusionPolicy(Policy):
             self.model.set_num_diffusion_steps(num_diffusion_steps)
         self.history_len = int(getattr(self.model, "history_len", 1))
         self.exec_horizon = max(1, int(exec_horizon))
+        self.warm_start = bool(warm_start)
         self.action_shape = action_shape
         self._rng = np.random.default_rng(seed)
         self._demos: List[dict] = []
@@ -284,6 +286,19 @@ class GraphDiffusionPolicy(Policy):
 
     def act(self, obs) -> np.ndarray:
         pcd_ee, grip, T_w_e = observation_to_local(obs, self._rng)
+        if self.warm_start and not self._window and self.history_len > 1:
+            # Fill the window with the first observation instead of letting it
+            # fill up over the first history_len-1 steps.
+            #
+            # Without this a history_len=4 policy runs with a 1-frame window on
+            # step 0, 2 frames on step 1 and so on, so it behaves as the
+            # baseline for the opening steps and then changes regime - and the
+            # opening steps are where the trajectory is committed. If training
+            # always presented a full window, those steps are out of
+            # distribution. Repeating frame 0 is not a free lunch (duplicated
+            # frames carry no motion), but a stationary history is literally
+            # true before the arm has moved.
+            self._window.extend([(pcd_ee, grip, T_w_e)] * (self.history_len - 1))
         self._window.append((pcd_ee, grip, T_w_e))
         if len(self._window) > max(self.history_len, 1):
             self._window.pop(0)
