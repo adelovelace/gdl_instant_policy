@@ -1,0 +1,28 @@
+<section id="limits" data-transition="fade">
+<p class="eyebrow">Limitations</p>
+<h2>What we cannot claim</h2>
+<div class="gap-32"></div>
+<div class="cols2">
+<div>
+<ul>
+<li><span class="k">2% of the budget</span> dominates everything. No conclusion here is a claim about Instant Policy at full scale.</li>
+<li><span class="k">Primitive-shape pseudo-demos</span> versus RLBench task geometry: every closed-loop number is a zero-shot transfer result across a deliberate domain gap.</li>
+<li><span class="k">25 rollouts, four tasks</span>, two of which proved saturated.</li>
+<li><span class="k">No reference point.</span> The authors' weights verified by checksum but not run &mdash; their compiled extension is Python 3.10, our container 3.8.</li>
+</ul>
+</div>
+<div>
+<div class="card">
+<h3>One result we retracted</h3>
+<p class="body">At 16 validation batches we found a clean split: H=1 variants predicted motion <b>better</b> without demonstrations, H=4 variants <b>worse</b> &mdash; suggesting the history window enabled context use.</p>
+<div class="gap-32"></div>
+<p class="body">At 160 batches <b>every sign reversed</b>. The claim is dead.</p>
+<div class="gap-32"></div>
+<p class="body">What we do report survives because it is <b>one to two orders of magnitude larger</b> than that sampling variation, or is a direct measurement rather than a difference of noisy means.</p>
+</div>
+</div>
+</div>
+<div class="spacer"></div>
+<p class="small">Also: our success rates come from a planning-based executor whose failures we classify as policy behaviour &mdash; defensible, but not identical to the authors' setup. The planner gets a 10 ms budget per attempt, so our bit-for-bit reproducibility holds <b>under comparable system load</b>, not unconditionally.</p>
+<aside>Limitations, stated plainly. The budget dominates: nothing here is a claim about the method at full scale. Our pseudo-demonstrations are primitives against RLBench's real task geometry, so every closed-loop number is zero-shot transfer across a deliberate domain gap. Twenty-five rollouts, four tasks, two saturated. And we have no same-pipeline reference because the authors' released weights ship a compiled extension for a different Python version. One retraction worth your attention: at sixteen validation batches we found a clean, appealing pattern suggesting the history window enabled context use. At a hundred and sixty batches every sign reversed. We killed the claim. What we do report survives because the effects are one to two orders of magnitude larger than that variation, or are direct measurements rather than differences of noisy means.</aside>
+</section>

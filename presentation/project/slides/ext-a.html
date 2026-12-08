@@ -1,0 +1,31 @@
+<section id="ext-a" data-transition="fade">
+<p class="eyebrow">Extension A</p>
+<h2>History subgraph: lifting the Markov assumption</h2>
+<div class="gap-32"></div>
+<div class="cols2">
+<div>
+<h3>Why one frame is not enough</h3>
+<div class="gap-32"></div>
+<ul>
+<li><span class="k">Gripper state is occluded.</span> Whether an object is held may be invisible &mdash; the gripper hides it.</li>
+<li><span class="k">Multi-stage tasks are ambiguous.</span> The right next motion depends on which stage is already done, which one frame does not show.</li>
+</ul>
+<div class="gap-32"></div>
+<h3>What we changed</h3>
+<p>The present becomes a window of the H=4 most recent local graphs. Each past observation is stored with the pose it was taken at and <b>re-expressed in the current end-effector frame</b>, so the window stays geometrically consistent.</p>
+</div>
+<div>
+<div class="card">
+<h3>The design choice that matters</h3>
+<p class="body">Past gripper nodes connect to the present through a <b>dedicated</b> relation <span class="tag">gripper &mdash; hist &mdash; gripper</span>, kept separate from <span class="tag">ctx</span>.</p>
+<div class="gap-32"></div>
+<p class="body">Reusing <b>ctx</b> would force one set of attention parameters to serve two different jobs &mdash; &ldquo;what the demonstrator did&rdquo; versus &ldquo;what I myself just did&rdquo; &mdash; and disentangle them from features alone.</p>
+<div class="gap-32"></div>
+<p class="body">Separating them also makes the temporal pathway <b>independently measurable</b>. We rely on that later.</p>
+</div>
+<div class="gap-32"></div>
+<p class="small"><b>139.0M parameters in every variant</b>, 285 tensors, identical key sets &mdash; the relation matrices exist in all variants and go unused when H=1. No difference between variants can be a capacity artefact.</p>
+</div>
+</div>
+<aside>Extension A. The method conditions on the current frame and the demonstrations only. That fails in two concrete ways: the gripper occludes whatever it holds, so grasp state is not always visible; and in multi-stage tasks the correct action depends on which stage is finished. We replace the single present with a window of the four most recent local graphs, each re-expressed in the current end-effector frame so the window is geometrically consistent. The design choice I would defend most strongly is giving the past its own relation, separate from the demonstration context. Sharing one relation would force the same attention parameters to serve two semantically different roles. Keeping them apart also makes the pathway independently ablatable, which we exploit later. Crucially, parameter count is identical across all four variants, so nothing we report can be explained by capacity.</aside>
+</section>

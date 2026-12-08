@@ -1,0 +1,22 @@
+<section id="novelty" class="tint" data-transition="fade">
+<p class="eyebrow">The paper's contribution</p>
+<h2>One graph, diffusion over it,<br>and no real robot data</h2>
+<div class="gap-56"></div>
+<div class="cols3">
+<div class="card">
+<h3>1 &middot; One heterogeneous graph</h3>
+<p class="body">Observation, demonstrations and future actions become node types in a single structure. Their relationships are <b>typed edges</b>, not something the network must discover.</p>
+</div>
+<div class="card">
+<h3>2 &middot; Actions by diffusion</h3>
+<p class="body">Future end-effector poses are nodes that get <b>denoised</b> into a trajectory, so the model represents a distribution over actions rather than one regression output.</p>
+</div>
+<div class="card">
+<h3>3 &middot; Pseudo-demonstrations</h3>
+<p class="body">Trained entirely on procedurally generated trajectories over random objects. <b>No real robot data, no task labels.</b></p>
+</div>
+</div>
+<div class="spacer"></div>
+<p class="lead">The geometry is what makes this work: point clouds in the <b>end-effector frame</b> mean the network only ever sees relative geometry, so synthetic objects at training time transfer to real ones at test time.</p>
+<aside>Three ideas combine. First, everything goes into one heterogeneous graph, so the relationships are given by edge types rather than learned from scratch. Second, the future actions are themselves nodes, denoised by a diffusion process, which represents a distribution over trajectories. Third, and most striking, it trains with no real robot data at all: random objects, procedurally generated gripper trajectories. The enabling trick is the frame choice. Because point clouds are expressed in the end-effector frame, the network only ever sees relative geometry, which is what lets training on arbitrary synthetic shapes transfer at all.</aside>
+</section>

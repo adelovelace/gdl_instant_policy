@@ -1,0 +1,30 @@
+<section id="pseudodemos" data-transition="fade">
+<p class="eyebrow">Training data</p>
+<h2>No demonstrations of any real task</h2>
+<div class="gap-56"></div>
+<div class="row">
+<div>
+<h3>How a pseudo-task is made</h3>
+<div class="gap-32"></div>
+<ol>
+<li>Pose <span class="k">random objects</span> in an empty scene.</li>
+<li>Pick a random grasp and generate a gripper trajectory to it.</li>
+<li>Generate <span class="k">several</span> such trajectories in the same scene.</li>
+<li>Call some of them &ldquo;demonstrations&rdquo; and one the &ldquo;query&rdquo;.</li>
+</ol>
+<div class="gap-32"></div>
+<p>The network never learns what a microwave is. It learns to <b>infer a goal from a correspondence</b> between trajectories, which is the only skill in-context imitation actually requires.</p>
+</div>
+<div>
+<div class="card">
+<h3>Our deviation, stated plainly</h3>
+<p class="body">The authors sample objects from a large mesh dataset. We had none, so our scenes are <b>trimesh primitives</b> &mdash; boxes, cylinders, spheres &mdash; with randomised size, pose and clutter.</p>
+<div class="gap-32"></div>
+<p class="body">It cuts both ways: less object realism, but <b>exact analytic collision geometry</b>. That is what makes our second extension measurable at all.</p>
+</div>
+<div class="gap-32"></div>
+<p class="small">4000 pseudo-tasks &middot; 3 trajectories each &middot; 10 waypoints &middot; 8 objects per scene &middot; 2048 points per cloud</p>
+</div>
+</div>
+<aside>This is the part that makes the method appealing. A pseudo-task is random objects, a random grasp, and a few generated trajectories in the same scene; some are labelled demonstrations and one is the query. The network never learns what a microwave is. It learns to infer a goal from the correspondence between trajectories, which is the only skill in-context imitation genuinely needs. Our deviation: the authors draw objects from a large mesh dataset, which we did not have, so our scenes are geometric primitives. That loses object realism but gains exact analytic collision geometry, and that is precisely what makes our collision extension measurable.</aside>
+</section>
