@@ -5,11 +5,11 @@
 <div class="cols2">
 <div class="card">
 <h3>Why the loss fell</h3>
-<p class="body">The gripper term is <b>~150&times;</b> the flow term in magnitude, so gradient descent is overwhelmingly optimising <b>binary open/closed prediction</b>.</p>
+<p class="body">The gripper term is <b>160&times;</b> the flow term in magnitude at H=1, so gradient descent is overwhelmingly optimising <b>binary open/closed prediction</b>.</p>
 <div class="gap-32"></div>
 <p class="body">A temporal window makes that nearly trivial: the gripper state at <i>t</i> is usually the state at <i>t</i>&minus;1. Near-one-hot attention onto a single past frame is <b>precisely the mechanism a copy requires</b>.</p>
 <div class="gap-32"></div>
-<p class="body">The 2.9&times; gain is largely the model finding a <b>shortcut on the dominant term</b>.</p>
+<p class="body">The 3.0&times; gain is largely the model finding a <b>shortcut on the dominant term</b>.</p>
 </div>
 <div class="card">
 <h3>Why success was zero</h3>

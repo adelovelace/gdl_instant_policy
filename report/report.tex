@@ -71,7 +71,7 @@ interpolation with detours around obstacles.
 
 Our results separate cleanly into what the reduced budget was sufficient for and
 what it was not. The history subgraph reduces held-out validation loss by
-$2.9\times$ at identical parameter count, and inference-time edge ablation shows
+$3.0\times$ at identical parameter count, and inference-time edge ablation shows
 it is strongly load-bearing: removing its edges raises validation loss by
 $986\%$. Its attention is near one-hot (normalised entropy $0.019$) and spread
 across the whole window rather than collapsed onto the most recent frame. Yet
@@ -301,7 +301,10 @@ on which stage has already been completed, which a single frame does not reveal.
 We replace the single current local graph with a window of the $H$ most recent
 local graphs. Each past observation, stored with the pose at which it was taken,
 is re-expressed in the current end-effector frame, so the window is
-geometrically consistent. The past gripper nodes are connected to the present
+geometrically consistent. Temporal edges chain each step to its successor
+\emph{and} shortcut every past step directly to the present: with only two
+layers per transformer, a pure chain would never deliver the oldest frame to
+the current gripper nodes at all. The past gripper nodes are connected to the present
 through a \emph{dedicated} relation \texttt{(gripper, hist, gripper)}, separate
 from \texttt{ctx}. This separation is the design choice we consider important:
 reusing \texttt{ctx} for both would force one set of attention parameters to
@@ -323,6 +326,12 @@ pass straight through obstacles. A policy trained on such data is being taught
 that penetrating objects is normal behaviour. We add a collision check at
 generation time and, where a segment intersects scene geometry, insert a detour
 waypoint displaced along the contact normal until the segment is free.
+
+Our generator is collision-aware but not dynamics-aware: detours are
+computed from analytic geometry, with no contact forces and no physical
+simulation of the motion. Our project proposal anticipated both; we scoped to
+the geometric half, which is the half the primitive-based scenes make exactly
+measurable.
 
 Our scenes are built from \texttt{trimesh} primitives (boxes, cylinders,
 spheres) with randomised size, pose and clutter, rather than from the large mesh
@@ -384,20 +393,30 @@ Both follow from the budget --- at $2\%$ of the steps, the paper's learning rate
 would leave the model far from convergence --- and both are held identical across
 all four variants, which is the condition the comparison actually requires.
 Optimisation uses AdamW with gradient accumulation over $4$ samples, since
-heterogeneous graphs of varying size do not batch naturally.
+heterogeneous graphs of varying size do not batch naturally, and runs in
+\texttt{bfloat16} autocast on the GPU.
 
 \subsection{Experimental setup}
 
 Training ran on one NVIDIA A100 ($40$\,GB). Closed-loop evaluation ran in
-RLBench with the \texttt{EndEffectorPoseViaPlanning} arm mode and a discrete
+RLBench with the \texttt{End\-Effector\-Pose\-Via\-Planning} arm mode and a discrete
 gripper. We initially used inverse kinematics, but it cannot execute
 waypoint-scale displacements and failed on every rollout; the predicted step
 sizes were verified against demonstration waypoint spacing
 ($0.085$--$0.119$\,m predicted versus $0.085$\,m mean) to confirm the executor
 rather than the policy was at fault.
 
+At inference the policy takes $4$ DDIM steps, is given $N{=}2$ cached
+demonstrations, and executes all $T{=}8$ predicted actions before replanning,
+so it commits eight environment steps open-loop at a time; commanded motions
+below $4$\,mm or $1^\circ$ are suppressed as no-ops. Observations are point
+cloud plus segmentation mask on exactly the three cameras the authors fuse
+(front and both shoulders, never the wrist); the camera set is not a tuning
+knob, since changing it changes what the policy sees. Episodes are capped at
+$100$ steps.
+
 Four tasks were evaluated, two single-stage (\texttt{lamp\_on},
-\texttt{open\_microwave}) and two multi-stage (\texttt{put\_rubbish\_in\_bin},
+\texttt{open\_microwave}) and two multi-stage (\texttt{put\_rub\-bish\_in\_bin},
 \texttt{phone\_on\_base}), $25$ rollouts each. Three conditions make the
 comparison paired: the environment RNG is reseeded immediately before each
 \texttt{reset()} so rollout $i$ presents the same scene to every variant; the
@@ -527,9 +546,10 @@ directly comparable to each other; only the two $H{=}1 \to H{=}4$ pairings are.
 \end{axis}
 \end{tikzpicture}
 \caption{The three measurements the discussion rests on.
-\textbf{(a)} The gripper term is roughly $150\times$ the flow term, on a log
-axis; the history variants cut the dominant term and barely move the one that
-decides where the arm goes.
+\textbf{(a)} The gripper term is $160\times$ the flow term in the $H{=}1$
+variants, on a log axis; the history variants cut that dominant term --- which
+is why their own ratio falls to $\approx 65\times$ --- and barely move the one
+that decides where the arm goes.
 \textbf{(b)} Removing the \texttt{hist} relation from a trained model is
 catastrophic ($+986\%$, $+735\%$), while removing the demonstration context is
 not --- in three of four variants the model is marginally \emph{better} without
@@ -543,13 +563,14 @@ relation to remove, so (b) shows only their \texttt{ctx} bar.}
 
 \subsection{Closed-loop evaluation}
 
-Every variant scored $0/25$ on every task: $16$ cells, no successes. Wilson
+Every variant scored $0/25$ on every task: four trained variants over four
+tasks, $16$ cells, no successes. Wilson
 intervals on a column of zeros carry no information, so we report a graded
 surrogate --- the closest the gripper came to its target during an episode ---
 alongside the rate at which the motion planner refused a commanded pose
 (\autoref{tab:rlbench}). Re-running \texttt{baseline} unchanged reproduced it to
-within $0.4$\,cm, which is the noise floor against which these differences
-should be read.
+within $0.4$\,cm; that repeat is reported as its own indented row, so the
+noise floor is visible in the table rather than asserted.
 
 \begin{table}[h]
 \small\sf\centering
@@ -564,14 +585,16 @@ scale.}
  & \texttt{lamp} & \texttt{micro} & \texttt{rubbish} & \texttt{phone}\\
 \midrule
 \multicolumn{5}{l}{\textit{closest approach, cm}}\\
-\texttt{baseline}  & $\mathbf{12.6}$ & $23.1$ & $\mathbf{46.4}$ & $\mathbf{49.4}$\\
+\texttt{baseline}  & $\mathbf{12.6}$ & $23.5$ & $\mathbf{46.3}$ & $\mathbf{49.4}$\\
+\quad(repeat)      & $12.6$ & $23.1$ & $46.4$ & $49.4$\\
 \texttt{history}   & $20.0$ & $35.9$ & $56.3$ & $58.3$\\
 \texttt{collision} & $24.4$ & $\mathbf{7.7}$  & --- & ---\\
 \texttt{full}      & $20.0$ & $35.0$ & $56.7$ & $59.7$\\
 \texttt{hist+warm} & $15.7$ & $32.2$ & $54.3$ & $56.9$\\
 \midrule
 \multicolumn{5}{l}{\textit{blocked rollouts}}\\
-\texttt{baseline}  & $5$ & $16$ & $25$ & $25$\\
+\texttt{baseline}  & $5$ & $15$ & $25$ & $25$\\
+\quad(repeat)      & $5$ & $16$ & $25$ & $25$\\
 \texttt{history}   & $12$ & $25$ & $25$ & $25$\\
 \texttt{collision} & $18$ & $17$ & $25$ & $25$\\
 \texttt{full}      & $11$ & $25$ & $25$ & $25$\\
@@ -585,13 +608,14 @@ paper, $2.5$M steps & $0.42$ & $0.23$ & $0.97$ & $0.98$\\
 
 Three observations. First, the history variants are consistently \emph{worse} at
 approaching the target --- the opposite of what \autoref{tab:val} predicts, and
-by $15$--$30\times$ the noise floor. Second, both multi-stage tasks are saturated
+by $19$--$31\times$ the noise floor. Second, both multi-stage tasks are saturated
 at $25/25$ blocked with a $46$--$60$\,cm closest approach: the policy commands an
 unreachable pose immediately and never approaches, so these two tasks carry no
 signal, and Extension A's intended showcase produced nothing measurable. Third,
-arm collisions and gripper contacts were zero in all $16$ cells. This is not a
-measurement artefact --- we verified the collision tracker with a positive
-control, teleporting a shape onto the gripper and confirming detection --- but a
+arm collisions and gripper contacts were zero in all $20$ cells, the
+warm-start re-run below included. This is not a measurement artefact --- we
+checked the tracker interactively by teleporting a shape onto the gripper and
+confirming detection, though we did not commit that check as a test --- but a
 consequence of the policy never getting close enough to collide. Extension B's
 target metric is therefore unmeasurable here, and its evidence rests on
 \autoref{tab:data}.
@@ -605,10 +629,10 @@ one of them is out of distribution. We tested this directly, re-running
 weights, same seed, same cached demonstrations, one flag changed. The effect is
 real and in the predicted direction on all four tasks, $1.4$--$4.4$\,cm against
 a $0.4$\,cm noise floor, and rollouts survive $52\%$ more steps before the
-planner refuses a commanded pose. But it closes only $29\%$ of the gap to
-\texttt{baseline} on average --- nearly $60\%$ on \texttt{lamp\_on}, $16\%$ on
+planner refuses a commanded pose. But it closes only $30\%$ of the gap to
+\texttt{baseline} on average --- $59\%$ on \texttt{lamp\_on}, $16\%$ on
 \texttt{phone\_on\_base} --- and the warm-started policy remains worse than
-\texttt{baseline} on every task by $8$--$23\times$ the noise floor. The cold
+\texttt{baseline} on every task by $8$--$22\times$ the noise floor. The cold
 window is therefore a genuine contributor to Extension A's closed-loop deficit
 and not its cause: most of the deficit is in what the model learned, which is
 what \autoref{sec:mechanistic} addresses.
@@ -691,12 +715,12 @@ gain is structural rather than a capacity artefact. We consider this a positive
 reproduction of a design principle, independent of task success.
 
 The objective, however, is badly balanced, and this is our main critique of the
-setup as we implemented it. The gripper term is roughly $150\times$ the flow term
-in magnitude, so gradient descent is overwhelmingly optimising binary
-open/closed prediction. A temporal window makes that term nearly trivial --- the
+setup as we implemented it. The gripper term is $160\times$ the flow term in
+magnitude in the $H{=}1$ variants ($95\times$ in \texttt{collision}), so
+gradient descent is overwhelmingly optimising binary open/closed prediction. A temporal window makes that term nearly trivial --- the
 gripper state at $t$ is usually the state at $t-1$, and near-one-hot attention
 onto a single past frame is precisely the mechanism a copy would require. The
-$2.9\times$ ``improvement'' is therefore largely the model discovering a shortcut
+$3.0\times$ ``improvement'' is therefore largely the model discovering a shortcut
 on the dominant term. That it simultaneously got \emph{worse} at closed-loop
 reaching is then much less surprising.
 
@@ -722,7 +746,7 @@ which is defensible but not identical to the authors' setup.
 \paragraph{Proposed extensions.} Several follow-ups are implied directly by the
 measurements rather than by speculation. (i)~\emph{Reweight the objective.} The
 flow and gripper terms should be normalised to comparable scale, or the gripper
-term down-weighted; the $150\times$ imbalance we measured is a plausible root
+term down-weighted; the $160\times$ imbalance we measured is a plausible root
 cause of the entire result and is cheap to test. (ii)~\emph{Supervise the
 context pathway directly.} An auxiliary objective that requires identifying
 which demonstration a query came from would force $\phi$ to use its context
