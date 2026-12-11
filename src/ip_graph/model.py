@@ -214,6 +214,7 @@ class GraphDiffusion(nn.Module):
         timestep: float,
         history: Optional[List[Tuple[Tensor, float]]] = None,
         capture: Optional[Dict[str, dict]] = None,
+        capture_nodes: Optional[dict] = None,
         drop_edge_types: Optional[set] = None,
     ) -> Tensor:
         """One pass of sigma -> phi -> psi. Returns per-action-node flow [n, 7].
@@ -272,6 +273,27 @@ class GraphDiffusion(nn.Module):
         all_g_p = torch.cat([gp] + demo_g_p + hist_g_p, dim=0)
         all_s_x = torch.cat([x["scene"]] + demo_s_x, dim=0) if demo_s_x else x["scene"]
         all_s_p = torch.cat([sp] + demo_s_p, dim=0) if demo_s_p else sp
+
+        if capture_nodes is not None:
+            # Analysis-only, like `capture`: the phi node layout and the node
+            # positions, so captured attention weights can be drawn on the
+            # graph they were computed over. Kept in its own dict rather than
+            # in `capture`, whose consumers iterate it as stage -> relation ->
+            # layers and would choke on an entry of a different shape.
+            capture_nodes.update(
+                gripper_pos=all_g_p.detach().cpu(),
+                scene_pos=all_s_p.detach().cpu(),
+                n_cur_gripper=int(n_cur_g),
+                demo_gripper_counts=[int(t_.shape[0]) for t_ in demo_g_x],
+                hist_gripper_counts=[int(t_.shape[0]) for t_ in hist_g_x],
+                # Scene nodes follow the same subgraph order as the gripper
+                # nodes - current, then the demo waypoints, then the history
+                # frames - but they are a separate node type with its own
+                # count per subgraph, so the offsets cannot be derived from
+                # the gripper counts.
+                scene_counts=([int(sp.shape[0])]
+                              + [int(t_.shape[0]) for t_ in demo_s_p]),
+            )
 
         ctx_ei, ctx_ea = {}, {}
         n_demo_g = sum(t_.shape[0] for t_ in demo_g_x)
@@ -332,7 +354,8 @@ class GraphDiffusion(nn.Module):
 
     @torch.no_grad()
     def predict_actions(self, full_sample: dict, capture: Optional[Dict] = None,
-                        drop_edge_types: Optional[set] = None
+                        drop_edge_types: Optional[set] = None,
+                        capture_nodes: Optional[dict] = None,
                         ) -> Tuple[np.ndarray, np.ndarray]:
         """Denoise a trajectory of end-effector actions.
 
@@ -366,7 +389,8 @@ class GraphDiffusion(nn.Module):
             flow = self.denoise_step(
                 live_pcd, live_grip, demos, action_pos, action_id,
                 timestep=float(t) / self.scheduler.num_train_steps,
-                history=history, capture=capture, drop_edge_types=drop_edge_types,
+                history=history, capture=capture, capture_nodes=capture_nodes,
+                drop_edge_types=drop_edge_types,
             )
             # Translation and rotation components are decoupled; both act on
             # keypoint positions, the SVD turns them back into one transform.

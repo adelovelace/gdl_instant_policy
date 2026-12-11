@@ -78,8 +78,11 @@ across the whole window rather than collapsed onto the most recent frame. Yet
 every variant scores $0/25$ on all four RLBench tasks, and the history variants
 end up \emph{further} from the target than the baseline. The same ablation
 explains why: removing the demonstration edges changes validation loss by only
-$-5\%$ to $-11\%$ in three of four variants, so the in-context mechanism --- the
-paper's central contribution --- is essentially untrained at this budget. The
+$-5\%$ to $-11\%$ in three of four variants. Tracing that to the graph our code
+builds, we find the cause is not the budget but the encoding: demonstration
+waypoints are embedded without their pose, so a demonstration reaches the
+network as one bit per waypoint --- its gripper state --- and nothing else.
+Measured \texttt{ctx} attention takes exactly two values, confirming it. The
 collision-aware generator removes $89\%$ of obstacle penetrations from the
 training data but cannot be assessed closed-loop, because the policy never
 approaches objects closely enough to collide. We argue that the dominant failure
@@ -680,8 +683,44 @@ The \texttt{ctx} column is the finding that reframes everything else. Removing
 the demonstrations entirely --- the mechanism that is supposed to specify the
 task --- changes validation loss by $-5.2\%$, $-1.8\%$ and $-11.4\%$ in three of
 four variants. In those three the model is marginally \emph{better off} without
-its context. Only \texttt{full} shows real dependence. At $50$k steps, in-context
-conditioning has not trained.
+its context. Only \texttt{full} shows real dependence.
+
+\paragraph{Why the context pathway is inert.} The ablation shows the
+demonstrations are not used. Reading the graph our code actually builds shows
+they \emph{cannot} be. Demonstration waypoints are encoded by the same local
+encoder as the current observation, but without a pose argument, so all $N{\times}L$
+waypoints place their six gripper keypoints on the canonical frame: measured
+over the $20$ waypoints of a validation sample, the maximum positional deviation
+is exactly zero. Gripper node features are an embedding of the keypoint index
+plus a projection of the scalar gripper state, and never read the point cloud;
+two waypoints from different scenes sharing a gripper state produce
+bit-identical features. Because \texttt{ctx} edge attributes are NeRF-encoded
+\emph{relative} positions and both endpoints are identical at every waypoint,
+every \texttt{ctx} edge presents the network with the same input apart from that
+one scalar.
+
+Attention is exactly what that predicts. Across the $120$ edges arriving at a
+current-step keypoint, \texttt{ctx} attention takes two values: $0$ on the $60$
+edges from open-gripper waypoints and $1/60$ on the $60$ from closed-gripper
+ones, uniform within each group to floating-point equality. What first looked
+like the model concentrating on the late part of the demonstration is the model
+resolving the only bit it is given, which happens to flip at the grasp.
+
+A demonstration therefore reaches $\phi$ as a sequence of binary gripper states
+and nothing else --- no object geometry, no demonstrated motion, not even
+waypoint order. This is a capacity result, not a budget one, and it supersedes
+the reading we first gave the \texttt{ctx} column: no number of gradient steps
+lets a model infer a task from one bit per waypoint. The contrast with
+\texttt{hist} is the diagnostic. History frames \emph{are} encoded with their
+relative pose, and that single difference separates the relation carrying
+near-one-hot, lag-diverse attention from the one carrying a bit. The graph
+topology is not the problem: the authors' released checkpoint exposes the same
+context relation we use, gripper-to-gripper, alongside a local encoder that
+differs from ours only in also carrying scene--scene edges. What differs is what
+we present to those edges. Each statement above is pinned by a test, so that
+threading the demonstration pose through --- the obvious repair, which we lacked
+the budget to retrain after --- makes those tests fail rather than leaving a
+stale claim in place.
 
 \subsection{A retracted intermediate result}
 
@@ -724,18 +763,22 @@ $3.0\times$ ``improvement'' is therefore largely the model discovering a shortcu
 on the dominant term. That it simultaneously got \emph{worse} at closed-loop
 reaching is then much less surprising.
 
-Meanwhile the part that would make the policy task-aware did not train. If
-removing the demonstrations barely changes the loss, the network is not using
-them, and a policy that is not conditioned on its context cannot do in-context
-imitation --- it can only execute a generic approach-and-close motion, which is
-exactly the behaviour we observe. The closed-loop comparison between
+Meanwhile the part that would make the policy task-aware could not train. We
+first read the \texttt{ctx} ablation as a budget result and have had to withdraw
+that: \autoref{sec:mechanistic} shows the demonstration pathway carries a single
+bit per waypoint by construction, so the network is not merely failing to use
+its context, it is not being given one. A policy that is not conditioned on its
+context cannot do in-context imitation --- it can only execute a generic
+approach-and-close motion, which is exactly the behaviour we observe. The closed-loop comparison between
 \texttt{history} and \texttt{baseline} is thus a comparison between two policies
 that are both failing at the same prior step, which is why a large validation
 gap produced no benefit in the simulator.
 
-\paragraph{Limitations.} The training budget is $2\%$ of the original and is the
-dominant limitation; no conclusion here should be read as a claim about Instant
-Policy at full scale. Our pseudo-demonstrations use geometric primitives rather
+\paragraph{Limitations.} Our demonstration encoding is impoverished relative to
+the method as published (\autoref{sec:mechanistic}), so every statement we make
+about in-context conditioning describes our implementation and not Instant
+Policy. The training budget is $2\%$ of the original; no conclusion here should
+be read as a claim about Instant Policy at full scale. Our pseudo-demonstrations use geometric primitives rather
 than a mesh dataset, a domain gap to RLBench's task geometry that makes every
 closed-loop number a zero-shot transfer result. We evaluate $25$ rollouts on four
 tasks, two of which proved saturated. The authors' released weights were not
@@ -747,10 +790,14 @@ which is defensible but not identical to the authors' setup.
 measurements rather than by speculation. (i)~\emph{Reweight the objective.} The
 flow and gripper terms should be normalised to comparable scale, or the gripper
 term down-weighted; the $160\times$ imbalance we measured is a plausible root
-cause of the entire result and is cheap to test. (ii)~\emph{Supervise the
-context pathway directly.} An auxiliary objective that requires identifying
-which demonstration a query came from would force $\phi$ to use its context
-early, instead of leaving it to emerge after millions of steps.
+cause of the entire result and is cheap to test. (ii)~\emph{Give the demonstrations a pose.} Encoding demonstration waypoints
+with their relative transform, as history frames already are, is a one-argument
+change that turns $120$ identical \texttt{ctx} edges into $120$ distinct ones;
+every result involving the context pathway has to be re-measured afterwards, and
+we expect this to dominate every other item on this list. A second, weaker fix
+is an auxiliary objective requiring the model to identify which demonstration a
+query came from, which would force $\phi$ to use context early rather than
+leaving it to emerge.
 (iii)~\emph{Adaptive temporal windows.} Given that attention is near one-hot and
 prefers the oldest available frame, a fixed dense window is wasteful; dilated or
 learned lag selection would reach further back at the same cost, which is a
@@ -765,8 +812,11 @@ training-data collisions is real but currently untestable downstream.
 
 \paragraph{Conclusion.} We reproduced the architecture of Instant Policy but not
 its results, and used ablation and attention analysis to locate the reason
-precisely: at a severely reduced budget the in-context mechanism remains
-untrained while a badly balanced objective rewards a temporal shortcut. The
+precisely: a badly balanced objective rewards a temporal shortcut, and our
+demonstration encoding drops the pose that would make the in-context pathway
+informative, leaving it with one bit per waypoint to work from. The second is a
+defect in our implementation rather than a property of the method, and finding
+it is the part of this work we would most want carried forward. The
 history subgraph is a sound extension by every internal measure we could apply,
 and we expect it to pay off once the context pathway works; the collision-aware
 generator improves the data demonstrably and awaits a policy competent enough to

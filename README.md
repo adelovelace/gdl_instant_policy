@@ -57,10 +57,23 @@ one blocked rollout, so those gaps are real rather than jitter.
 **The ablation that reconciles them.** Removing the `hist` edges at inference on
 the same weights raises validation loss 11× (0.0778 → 0.8452), so the temporal
 pathway is genuinely load-bearing. But removing the demonstration `ctx` edges
-*improves* every variant (0.0778 → 0.0689). At 2% of the training budget the
-model is fitting the action distribution rather than conditioning on the
-demonstrations — which bounds what any in-context claim here can say, and is why
-a large validation gain buys no closed-loop competence.
+*improves* every variant (0.0778 → 0.0689).
+
+**Why `ctx` is inert, and it is not the budget.** Demonstration waypoints are
+encoded without their pose, so all of them put their six gripper keypoints on
+the canonical frame and every `ctx` edge carries the same endpoints and the same
+relative-position attribute. The gripper node features never read the point
+cloud. One scalar per waypoint — the binary gripper state — is therefore the
+entire content a demonstration delivers to the network. Measured `ctx` attention
+takes exactly two values over the 120 incoming edges, 0 and 1/60, split at the
+grasp. History frames *are* encoded with their relative pose, which is the one
+difference between the relation that works and the one that does not. The four
+checks behind this are in `tests/test_context_capacity.py`, written so that
+fixing the encoder makes them fail rather than leaving a stale claim in the
+report.
+
+This is a defect in this implementation, not a property of Instant Policy, and
+fixing it would require retraining all four variants.
 
 Full numbers, confidence intervals and the mechanistic analysis are in the
 report; §"A retracted intermediate result" there documents one earlier claim we

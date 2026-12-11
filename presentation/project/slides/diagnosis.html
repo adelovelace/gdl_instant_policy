@@ -1,6 +1,6 @@
 <section id="diagnosis" class="dark" data-transition="fade">
 <p class="eyebrow">The diagnosis</p>
-<h2>A loss-balance problem,<br>not a representation problem</h2>
+<h2>A loss-balance problem<br>and an encoding defect</h2>
 <div class="gap-56"></div>
 <div class="cols2">
 <div class="card">
@@ -13,7 +13,7 @@
 </div>
 <div class="card">
 <h3>Why success was zero</h3>
-<p class="body">If removing the demonstrations barely changes the loss, the network <b>is not using them</b>. A policy not conditioned on its context cannot do in-context imitation &mdash; it can only execute a generic approach-and-close motion.</p>
+<p class="body">The network is not using the demonstrations because it <b>is not given any</b> &mdash; one bit per waypoint is all that reaches it. A policy not conditioned on its context cannot do in-context imitation; it can only execute a generic approach-and-close motion.</p>
 <div class="gap-32"></div>
 <p class="body">Which is <b>exactly the behaviour we observe</b>: descend toward the target, close the gripper, stall.</p>
 <div class="gap-32"></div>
@@ -21,6 +21,6 @@
 </div>
 </div>
 <div class="spacer"></div>
-<p class="lead">The representation works. The objective rewards the wrong part of it, and the part that would make any of it task-relevant has not trained.</p>
-<aside>Here is the synthesis, and it reconciles everything. Why did the loss fall? The gripper term is about a hundred and fifty times the flow term in magnitude, so the optimiser is almost entirely working on binary open-closed prediction. A temporal window makes that nearly trivial, because the gripper state now is usually the gripper state one step ago, and near-one-hot attention onto a single past frame is exactly the mechanism a copy operation needs. So the three-fold gain is largely a shortcut on the dominant term. Why was success zero? Because if removing the demonstrations barely changes the loss, the network is not using them, and a policy that is not conditioned on its context cannot do in-context imitation. It can only run a generic approach-and-close motion, which is precisely what we see. So our closed-loop comparison was between two policies both failing at the same earlier step. The representation works; the objective rewards the wrong part of it.</aside>
+<p class="lead">The representation works. The objective rewards the wrong part of it, and the part that would make any of it task-relevant was never fed.</p>
+<aside>Here is the synthesis, and it reconciles everything. Why did the loss fall? The gripper term is about a hundred and sixty times the flow term in magnitude, so the optimiser is almost entirely working on binary open-closed prediction. A temporal window makes that nearly trivial, because the gripper state now is usually the gripper state one step ago, and near-one-hot attention onto a single past frame is exactly the mechanism a copy operation needs. So the three-fold gain is largely a shortcut on the dominant term. Why was success zero? Because of what we just saw: the demonstrations arrive as one bit per waypoint, so the network is not using them for the simple reason that it is not being given them, and a policy that is not conditioned on its context cannot do in-context imitation. It can only run a generic approach-and-close motion, which is precisely what we see. So our closed-loop comparison was between two policies both failing at the same earlier step. The representation works; the objective rewards the wrong part of it, and the context pathway was starved by our own encoder.</aside>
 </section>

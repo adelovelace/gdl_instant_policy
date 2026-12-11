@@ -7,7 +7,7 @@ survive and can be versioned.
     project/deck.css           shared styles for every slide
     project/slides/<id>.html   one file per slide, in `order`
 
-20 slides, roughly one minute each. Speaker notes are in the `<aside>` of each
+21 slides, roughly one minute each. Speaker notes are in the `<aside>` of each
 slide file and are what you would actually say; they are written to be spoken,
 not read off the screen.
 
@@ -18,7 +18,8 @@ Structure, by section:
 2. `divider-ext` - `ext-b`   our two extensions
 3. `design` - `setup`        experimental design and the paired protocol
 4. `res-val` - `res-sim`     the two results that contradict each other
-5. `divider-contradiction` - `attention`  ablation and attention: the diagnosis
+5. `divider-contradiction` - `diagnosis`  ablation and attention, then `context-bit`:
+                             why the context pathway could not have worked
 6. `limits` - `future`       limitations, one retraction, proposed work
 
 Three slides carry inline SVG diagrams: `graph`, `res-val` and `attention`. The same
