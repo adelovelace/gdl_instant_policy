@@ -107,6 +107,13 @@ def parse_args(argv=None):
                         "cannot plan a null move (default 4 mm)")
     p.add_argument("--deadband-deg", type=float, default=1.0,
                    help="rotation counterpart of --deadband-m (degrees)")
+    p.add_argument("--image-size", type=int, default=128, metavar="PX",
+                   help="per-camera render size, square (paper: 128). This is "
+                        "NOT a recording-only knob: RLBench derives the point "
+                        "cloud from the same render, so raising it changes "
+                        "what the policy sees and the rollouts are no longer "
+                        "comparable to results recorded at another size. Use "
+                        "it for presentable footage, not for scored runs.")
     p.add_argument("--no-collisions", action="store_true",
                    help="skip collision tracking (it costs a few checks/step)")
     p.add_argument("--action-mode", default="joint_velocity",
@@ -182,6 +189,7 @@ def _write_summary(out_dir, tag, args, obs_config, results, launch_s,
         "episode_length": args.episode_length,
         "record": args.record,
         "cameras": _describe(obs_config),
+        "image_size": args.image_size,
         "seed": args.seed,
         "demo_cache": args.demo_cache,
         "warm_start_history": args.warm_start_history,
@@ -260,7 +268,8 @@ def main(argv=None) -> int:
     out_dir = Path(args.out) / tag
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    obs_config = make_obs_config(record=args.record)
+    obs_config = make_obs_config(record=args.record,
+                                 image_size=(args.image_size, args.image_size))
     print(f"run:      {tag}")
     print(f"policy:   {args.policy}  (action mode: {args.action_mode})")
     print(f"record:   {'ON' if args.record else 'off'}"
