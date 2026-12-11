@@ -18,10 +18,10 @@
 </div>
 <div class="gap-56"></div>
 <div class="card">
-<h3>The reproducibility trap we nearly fell into</h3>
-<p class="body">RLBench generates demonstrations with a <b>sampling-based planner whose RNG numpy's global seed does not reach</b>. Collecting twice from the same seed in one process gave us demonstrations of <b>103 and 64 frames, with final gripper poses 1.2 m apart</b>.</p>
+<h3>A reproducibility trap, narrowly avoided</h3>
+<p class="body">RLBench generates demonstrations with a <b>sampling-based planner whose RNG numpy's global seed does not reach</b>. Collecting twice from the same seed in one process produced demonstrations of <b>103 and 64 frames, with final gripper poses 1.2 m apart</b>.</p>
 <div class="gap-32"></div>
-<p class="body">Had we collected per variant, each variant would have been scored against different demonstrations &mdash; that is, <b>asked to do a different task</b> &mdash; and no difference between variants would have meant anything. With cached contexts, repeating a whole variant reproduced it <b>bit-for-bit</b>, including every per-rollout record.</p>
+<p class="body">Had collection been done per variant, each variant would have been scored against different demonstrations &mdash; that is, <b>asked to do a different task</b> &mdash; and no difference between variants would have meant anything. With cached contexts, repeating a whole variant reproduced it <b>bit-for-bit</b>, including every per-rollout record.</p>
 </div>
 <div class="spacer"></div>
 <p class="small">Training on an A100 cluster that cannot run CoppeliaSim; evaluation on a laptop under linux/amd64 emulation. Inconvenient &mdash; but the training code never imports RLBench, so no simulator bug can contaminate a training result.</p>

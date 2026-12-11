@@ -11,7 +11,7 @@
 <li><span class="k">Multi-stage tasks are ambiguous.</span> The right next motion depends on which stage is already done, which one frame does not show.</li>
 </ul>
 <div class="gap-32"></div>
-<h3>What we changed</h3>
+<h3>What changed</h3>
 <p>The present becomes a window of the H=4 most recent local graphs. Each past observation is stored with the pose it was taken at and <b>re-expressed in the current end-effector frame</b>, so the window stays geometrically consistent.</p>
 </div>
 <div>
@@ -21,7 +21,7 @@
 <div class="gap-32"></div>
 <p class="body">Reusing <b>ctx</b> would force one set of attention parameters to serve two different jobs &mdash; &ldquo;what the demonstrator did&rdquo; versus &ldquo;what I myself just did&rdquo; &mdash; and disentangle them from features alone.</p>
 <div class="gap-32"></div>
-<p class="body">Separating them also makes the temporal pathway <b>independently measurable</b>. We rely on that later.</p>
+<p class="body">Separating them also makes the temporal pathway <b>independently measurable</b>. That matters later.</p>
 </div>
 <div class="gap-32"></div>
 <p class="small"><b>139.0M parameters in every variant</b>, 285 tensors, identical key sets &mdash; the relation matrices exist in all variants and go unused when H=1. No difference between variants can be a capacity artefact.</p>

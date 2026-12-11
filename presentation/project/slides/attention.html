@@ -30,6 +30,6 @@
 </div>
 </div>
 <div class="spacer"></div>
-<p class="small"><b>A metric we discarded:</b> we first reported each relation's share of summed attention weight &mdash; until we verified that &Sigma;&alpha; equals (destination nodes &times; heads) <i>exactly</i>, because the layer normalises within each relation. That &ldquo;share&rdquo; measured graph structure, not importance.</p>
+<p class="small"><b>A discarded metric:</b> each relation's share of summed attention weight was reported first &mdash; until verification showed that &Sigma;&alpha; equals (destination nodes &times; heads) <i>exactly</i>, because the layer normalises within each relation. That &ldquo;share&rdquo; measured graph structure, not importance.</p>
 <aside>Second diagnostic: what the attention does. The history relation is almost perfectly one-hot, entropy of nineteen thousandths, against point four eight for the context relation. So each keypoint reads exactly one past frame. The obvious worry is that it always reads the most recent frame, which would make the window decorative. It does not. Attention divides across all three lags, and the oldest frame takes the largest share of argmax selections. Different keypoints choose different lags. One honesty note at the bottom: we first reported each relation's share of total attention weight, until we checked and found that sum equals destination nodes times heads exactly, because the layer normalises within each relation separately. That metric measured graph structure, not importance, so we threw it out.</aside>
 </section>

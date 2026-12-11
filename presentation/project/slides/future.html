@@ -19,8 +19,8 @@
 </div>
 <div class="gap-32"></div>
 <hr class="rule">
-<p class="lead">We reproduced the architecture but not the results &mdash; and used ablation and attention to locate the reason precisely: the in-context mechanism stays untrained while a badly balanced objective rewards a temporal shortcut.</p>
+<p class="lead">This work reproduced the architecture but not the results &mdash; and used ablation and attention to locate the reason precisely: the in-context mechanism stays untrained while a badly balanced objective rewards a temporal shortcut.</p>
 <div class="gap-32"></div>
-<p class="small">Extension A is sound by every internal measure we could apply, and should pay off once the context pathway works. Extension B improves the data demonstrably and awaits a policy worth measuring it against.</p>
+<p class="small">Extension A is sound by every internal measure available, and should pay off once the context pathway works. Extension B improves the data demonstrably and awaits a policy worth measuring it against.</p>
 <aside>Where we would go next, and each of these follows from a measurement rather than from speculation. Rebalance the objective: that hundred-and-sixty-fold imbalance is the most plausible single root cause and is cheap to test. Supervise the context pathway directly, with an auxiliary task like identifying which demonstration a query came from, to force phi to use its context early. Adaptive temporal windows: since attention is one-hot and prefers the oldest frame, a dense window is wasteful, and dilated or learned lag selection would reach further back at the same cost. And train with the window the policy actually has: warm-starting it at inference recovers about a third of the closed-loop deficit, which we did measure, so the remaining two thirds are a training problem rather than an inference one. And test Extension B somewhere it can bind. To conclude: we reproduced the architecture but not the results, and we used ablation and attention analysis to say precisely why. That diagnosis, not the success rate, is what we are offering. Thank you.</aside>
 </section>
