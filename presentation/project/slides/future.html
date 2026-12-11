@@ -5,7 +5,7 @@
 <div class="cols2">
 <div>
 <ul>
-<li><span class="k">Reweight the objective.</span> Normalise flow and gripper terms to comparable scale. The 160&times; imbalance is a plausible root cause of the entire result and is cheap to test.</li>
+<li><span class="k">Reweight the objective.</span> Normalise flow and gripper terms to comparable scale. The 161&times; imbalance is a plausible root cause of the entire result and is cheap to test.</li>
 <li><span class="k">Supervise the context pathway.</span> An auxiliary objective &mdash; identify which demonstration a query came from &mdash; would force &phi; to use its context early rather than after millions of steps.</li>
 <li><span class="k">Adaptive temporal windows.</span> Attention is one-hot and prefers the <i>oldest</i> frame, so a dense window is wasteful: dilated or learned lag selection reaches further back at the same cost.</li>
 </ul>

@@ -549,7 +549,7 @@ directly comparable to each other; only the two $H{=}1 \to H{=}4$ pairings are.
 \end{axis}
 \end{tikzpicture}
 \caption{The three measurements the discussion rests on.
-\textbf{(a)} The gripper term is $160\times$ the flow term in the $H{=}1$
+\textbf{(a)} The gripper term is $161\times$ the flow term in the $H{=}1$
 variants, on a log axis; the history variants cut that dominant term --- which
 is why their own ratio falls to $\approx 65\times$ --- and barely move the one
 that decides where the arm goes.
@@ -754,7 +754,7 @@ gain is structural rather than a capacity artefact. We consider this a positive
 reproduction of a design principle, independent of task success.
 
 The objective, however, is badly balanced, and this is our main critique of the
-setup as we implemented it. The gripper term is $160\times$ the flow term in
+setup as we implemented it. The gripper term is $161\times$ the flow term in
 magnitude in the $H{=}1$ variants ($95\times$ in \texttt{collision}), so
 gradient descent is overwhelmingly optimising binary open/closed prediction. A temporal window makes that term nearly trivial --- the
 gripper state at $t$ is usually the state at $t-1$, and near-one-hot attention
@@ -789,7 +789,7 @@ which is defensible but not identical to the authors' setup.
 \paragraph{Proposed extensions.} Several follow-ups are implied directly by the
 measurements rather than by speculation. (i)~\emph{Reweight the objective.} The
 flow and gripper terms should be normalised to comparable scale, or the gripper
-term down-weighted; the $160\times$ imbalance we measured is a plausible root
+term down-weighted; the $161\times$ imbalance we measured is a plausible root
 cause of the entire result and is cheap to test. (ii)~\emph{Give the demonstrations a pose.} Encoding demonstration waypoints
 with their relative transform, as history frames already are, is a one-argument
 change that turns $120$ identical \texttt{ctx} edges into $120$ distinct ones;
