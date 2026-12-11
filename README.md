@@ -81,10 +81,9 @@ training time:
 | `collision` | 1 | PD-Collision | Extension B |
 | `full` | 4 | PD-Collision | both |
 
-Alongside the code, this repository holds the [presentation/](presentation/) as
-a 21-slide talk in source form with speaker notes, and [figures/](figures/),
-five generated figures covering the architecture, the two result panels, the
-collision demonstration and the attention graph, in SVG and PNG.
+Alongside the code, this repository holds [figures/](figures/), five generated
+figures covering the architecture, the two result panels, the collision
+demonstration and the attention graph, in SVG and PNG.
 
 ## What the experiments showed
 
