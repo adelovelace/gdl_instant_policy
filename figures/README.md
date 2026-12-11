@@ -43,7 +43,8 @@ The scripts are what this directory is checked against: if a number changes,
 regenerate the figures rather than editing them, since a figure edited by hand
 stops being evidence of anything.
 
-Palette: `#2F6FED` (blue) and `#E8833A` (orange) on `#EAEDE6` / `#F7F8F4` surfaces.
-Checked for CVD separation (worst adjacent pair: deltaE 30.6 protan, 30.3 tritan);
-the orange falls below 3:1 contrast against the surface, which is why every orange
-mark carries a direct value label rather than relying on colour alone.
+Palette: `#2F6FED` (blue) and `#E8833A` (orange) on `#EAEDE6` panels over a white
+page. Checked for CVD separation (worst adjacent pair: deltaE 30.6 protan, 30.3
+tritan); against white the blue reaches 4.55:1 contrast but the orange only
+2.71:1, below the 3:1 floor, which is why every orange mark carries a direct
+value label rather than relying on colour alone.

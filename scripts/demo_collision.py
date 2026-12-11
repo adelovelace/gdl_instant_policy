@@ -44,7 +44,7 @@ from datagen.trajectory import (collision_aware_trajectory,  # noqa: E402
 INK = "#11182A"
 BLUE = "#2F6FED"
 ORANGE = "#E8833A"
-SURFACE = "#F7F8F4"
+SURFACE = "#FFFFFF"
 GREY = "#B9BFB4"
 
 

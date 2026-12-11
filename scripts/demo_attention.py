@@ -59,7 +59,7 @@ INK = "#11182A"
 BLUE = "#2F6FED"
 GREEN = "#2E7D4F"
 ORANGE = "#E8833A"
-SURFACE = "#F7F8F4"
+SURFACE = "#FFFFFF"
 GREY = "#B9BFB4"
 
 HIST = ("gripper", "hist", "gripper")
