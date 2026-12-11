@@ -14,12 +14,11 @@ the context stage as full local graphs, which is not what the code does.
 
 | File | What it shows | Where it is used |
 |---|---|---|
-| `fig1_graph_architecture.*` | The three graph transformers (sigma, phi, psi), their node types and the `to` / `ctx` / `hist` / `act` relations. Relation lists, node counts, per-relation edge counts and per-stage parameter counts are all read off the model and one real forward pass; only the layout is authored. It records two things a drawn diagram had hidden: sigma runs on the current observation alone, and phi declares a `scene-ctx->gripper` relation for which it builds no edges. | deck slide `graph`; same content as Figure 1 of the report |
-| `fig2_loss_decomposition.*` | Dumbbell on a log axis: flow term vs gripper term for each of the four variants. Shows the ~3-orders-of-magnitude imbalance and that Extension A's gain sits almost entirely in the gripper term. Values are read from `runs/analysis/history_evidence.json`, and the 161x ratio in the subtitle is computed rather than typed. | deck slide `res-val`; panel (a) of Figure 2 of the report |
-| `fig3_attention_lag.*` | Where the `hist` relation attends, by lag, for the `history` variant: share of attention mass and share of argmax picks. Read from `runs/analysis/history_evidence.json`; `--variant full` draws the other one. | deck slide `attention`; panel (c) of Figure 2 of the report |
-| `fig4_collision_demo.*` | Extension B made visible: one pseudo-task rendered twice, top and side view, from the same scene and the same endpoints. Left/top row is the straight interpolation with its colliding waypoints marked and the struck object tinted; bottom row is the repaired path. Regenerate with `./docker/run.sh python3 scripts/demo_collision.py --out figures`. | deck, and available for the report |
-| `fig5_attention_graph.*` | The learned attention laid over the graph itself, in the style of the paper's Figure 5: every `ctx` edge (2 demos x 10 waypoints -> the current gripper) and every `hist` edge (3 past frames, chained and shortcut), coloured by attention relative to uniform on one shared scale. Regenerate with `./docker/run.sh python3 scripts/demo_attention.py --out figures`. | deck, and available for the report |
-| `report_figures.pdf` | The two report figures as LaTeX renders them (TikZ + pgfplots), at final column width. | `report/report.tex` |
+| `fig1_graph_architecture.*` | The three graph transformers (sigma, phi, psi), their node types and the `to` / `ctx` / `hist` / `act` relations. Relation lists, node counts, per-relation edge counts and per-stage parameter counts are all read off the model and one real forward pass; only the layout is authored. It records two things a drawn diagram had hidden: sigma runs on the current observation alone, and phi declares a `scene-ctx->gripper` relation for which it builds no edges. | deck slide `graph` |
+| `fig2_loss_decomposition.*` | Dumbbell on a log axis: flow term vs gripper term for each of the four variants. Shows the ~3-orders-of-magnitude imbalance and that Extension A's gain sits almost entirely in the gripper term. Values are read from `runs/analysis/history_evidence.json`, and the 161x ratio in the subtitle is computed rather than typed. | deck slide `res-val` |
+| `fig3_attention_lag.*` | Where the `hist` relation attends, by lag, for the `history` variant: share of attention mass and share of argmax picks. Read from `runs/analysis/history_evidence.json`; `--variant full` draws the other one. | deck slide `attention` |
+| `fig4_collision_demo.*` | Extension B made visible: one pseudo-task rendered twice, top and side view, from the same scene and the same endpoints. Left/top row is the straight interpolation with its colliding waypoints marked and the struck object tinted; bottom row is the repaired path. Regenerate with `./docker/run.sh python3 scripts/demo_collision.py --out figures`. | standalone; corresponds to slide `ext-b`, which carries the argument as text |
+| `fig5_attention_graph.*` | The learned attention laid over the graph itself, in the style of the paper's Figure 5: every `ctx` edge (2 demos x 10 waypoints -> the current gripper) and every `hist` edge (3 past frames, chained and shortcut), coloured by attention relative to uniform on one shared scale. Regenerate with `./docker/run.sh python3 scripts/demo_attention.py --out figures`. | standalone; the `attention` and `context-bit` slides make the same point from fig3 and a table |
 
 `fig4` is generated rather than hand-drawn: the script searches seeds for a scene
 whose straight-line path actually collides and whose repair succeeds, so the figure
@@ -34,7 +33,7 @@ scene and the top of the colour scale. The task-snapshot column renders the samp
 own 2048-point clouds with the gripper at its pose; the pseudo-demonstration split is
 generated geometry, so no camera image of those scenes exists.
 
-Read the `ctx` panel with the report's mechanistic section beside it. The bright/dark
+The `ctx` panel needs reading with care. The bright/dark
 split is not the model picking out the useful part of the demonstration: demo waypoints
 are encoded without their pose, so every `ctx` edge is identical except for the gripper
 bit, and the attention takes exactly two values with the boundary at the grasp.
@@ -43,8 +42,8 @@ bit, and the attention takes exactly two values with the boundary at the grasp.
 The deck keeps its own hand-tuned inline SVG for the `graph`, `res-val` and `attention`
 slides, sized and weighted for projection rather than for print. Those are now a
 separate rendering of the same content, not a copy of the files here: if a number
-changes, regenerate these and update the slide to match. The scripts are what the
-report and this directory are checked against.
+changes, regenerate these and update the slide to match. The scripts are what this
+directory is checked against.
 
 Palette: `#2F6FED` (blue) and `#E8833A` (orange) on `#EAEDE6` / `#F7F8F4` surfaces.
 Checked for CVD separation (worst adjacent pair: deltaE 30.6 protan, 30.3 tritan);

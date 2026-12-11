@@ -35,10 +35,8 @@ Everything is a 2×2 design over the two extensions, with one fixed step budget:
 
 | | |
 |---|---|
-| [report/report.pdf](report/report.pdf) | the report, 6 pages; source in [report/report.tex](report/report.tex) |
-| [presentation/](presentation/) | 20-slide talk, as source files with speaker notes |
-| [figures/](figures/) | the architecture diagram and the two result panels, SVG + PNG |
-| [ROADMAP.md](ROADMAP.md) | project log: platform decisions, defects found, measured throughput |
+| [presentation/](presentation/) | 21-slide talk, as source files with speaker notes |
+| [figures/](figures/) | five generated figures — architecture, the two result panels, the collision demo, the attention graph — SVG + PNG |
 
 ## What we found
 
@@ -69,8 +67,7 @@ takes exactly two values over the 120 incoming edges, 0 and 1/60, split at the
 grasp. History frames *are* encoded with their relative pose, which is the one
 difference between the relation that works and the one that does not. The four
 checks behind this are in `tests/test_context_capacity.py`, written so that
-fixing the encoder makes them fail rather than leaving a stale claim in the
-report.
+fixing the encoder makes them fail rather than leaving a stale claim in place.
 
 This is a defect in this implementation, not a property of Instant Policy, and
 fixing it would require retraining all four variants. That last point is
@@ -79,9 +76,13 @@ inference time and shows the channel opens (waypoint spread 0 to 0.41 m) while
 validation loss gets worse, by 11.8% relative to the demonstration's own first
 pose and 10.6% relative to the query's current pose, over 60 batches.
 
-Full numbers, confidence intervals and the mechanistic analysis are in the
-report; §"A retracted intermediate result" there documents one earlier claim we
-withdrew.
+One earlier claim from this analysis is withdrawn rather than repeated. At 16
+validation batches the ablation produced a clean split — the `H=1` variants
+appearing to predict motion better without demonstrations, the `H=4` variants
+worse — and at 160 batches every sign reversed. That intermediate result was
+sampling noise. The ablation differences we do quote are one to two orders of
+magnitude larger than that variation, and the attention statistics are direct
+measurements rather than differences of noisy means.
 
 ## Layout
 
@@ -115,7 +116,7 @@ image. On Apple Silicon this is `linux/amd64` under emulation: correct, but slow
 
 ```sh
 # 1. data — both variants from the same scenes and endpoints, so the A/B is
-#    controlled; prints the collision statistics the report cites
+#    controlled; prints the collision statistics for Extension B
 ./docker/run.sh python3 -m datagen.generate --n 4000 --out data/pd
 
 # 2. training — all four at the same --steps, or the comparison measures
@@ -139,8 +140,6 @@ python3 train.py --variant full      --data data/pd/pd_collision.npz --steps 500
 
 Training ran on one A100 40 GB: ~38 GPU-hours for all four variants. Evaluation
 is ~45 min per variant for 4 tasks × 25 rollouts.
-
-Rebuild the report with `cd report && latexmk -pdf report.tex`.
 
 ### Why evaluation is paired, and what it costs to get wrong
 
