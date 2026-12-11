@@ -73,7 +73,11 @@ fixing the encoder makes them fail rather than leaving a stale claim in the
 report.
 
 This is a defect in this implementation, not a property of Instant Policy, and
-fixing it would require retraining all four variants.
+fixing it would require retraining all four variants. That last point is
+measured, not assumed: `scripts/probe_demo_pose.py` threads the pose through at
+inference time and shows the channel opens (waypoint spread 0 to 0.41 m) while
+validation loss gets worse, by 11.8% relative to the demonstration's own first
+pose and 10.6% relative to the query's current pose, over 60 batches.
 
 Full numbers, confidence intervals and the mechanistic analysis are in the
 report; §"A retracted intermediate result" there documents one earlier claim we

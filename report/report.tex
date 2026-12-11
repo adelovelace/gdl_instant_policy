@@ -722,6 +722,22 @@ threading the demonstration pose through --- the obvious repair, which we lacked
 the budget to retrain after --- makes those tests fail rather than leaving a
 stale claim in place.
 
+\paragraph{The repair is not free.} We measured whether the fix can be had at
+inference time, on the weights we already have, rather than assuming it cannot.
+Threading the pose through does open the channel: the keypoint spread across a
+demonstration's waypoints goes from exactly $0$ to $0.41$\,m, so the waypoints
+stop coinciding. It does not help. Over $60$ validation batches, with the
+sampling RNG reset identically before each pass so that all three score the same
+data, validation loss rises from $0.0712$ as trained to $0.0797$ when waypoints
+are expressed relative to the demonstration's own first pose ($+11.8\%$), and to
+$0.0788$ relative to the query's current pose ($+10.6\%$), which is what the
+\texttt{ctx} edges actually point at. Both reference frames agree, so the
+conclusion does not rest on that choice. The trained weights have never received
+a gradient telling them that demonstration geometry predicts anything, so the
+new variation arrives as noise. The defect is therefore a retraining cost rather
+than an inference-time patch, which is why we report it instead of a corrected
+result; \texttt{scripts/probe\_demo\_pose.py} is the measurement.
+
 \subsection{A retracted intermediate result}
 
 We record one methodological failure, because it bears on how the other numbers
