@@ -12,8 +12,8 @@ IMAGE="${IMAGE:-instant-policy-sim:latest}"
 
 # The authors' clone is a sibling directory, outside this repo, and is needed
 # inside the container for the released weights (the reference policy) and for
-# instant_policy.pyi. Mounted read-only on purpose: it is upstream code we read
-# and never modify, and :ro makes that a filesystem guarantee rather than a
+# instant_policy.pyi. Mounted read-only on purpose: it is upstream code, read
+# and never modified, and :ro makes that a filesystem guarantee rather than a
 # convention. Override with REFERENCE_DIR=... if the clone lives elsewhere.
 REFERENCE_DIR="${REFERENCE_DIR:-$(cd "${PROJECT_ROOT}/.." && pwd)/instant_policy}"
 

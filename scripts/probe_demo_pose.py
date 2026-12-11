@@ -7,8 +7,8 @@ bit per waypoint, because demo waypoints are encoded without their pose and so
 every `ctx` edge carries identical endpoints. The obvious repair is to thread
 the pose through, exactly as `history.py` already does for past frames.
 
-The obvious hope is that this can be done at inference, on weights we already
-have, and an in-context policy falls out for free. It cannot, and this script
+The obvious hope is that this can be done at inference, on weights already
+trained, and an in-context policy falls out for free. It cannot, and this script
 is the measurement rather than the argument. Threading the pose opens the
 channel - demo waypoints stop coinciding - but the trained weights have never
 received a gradient telling them that demonstration geometry predicts

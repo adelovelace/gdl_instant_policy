@@ -59,7 +59,7 @@ def parse_args(argv=None):
     p.add_argument("--markovian-only", action="store_true",
                    help="evaluate only the 4 single-stage tasks")
     p.add_argument("--rollouts", type=int, default=50,
-                   help="rollouts per task (default 50, as in the roadmap)")
+                   help="rollouts per task (default 50)")
     p.add_argument("--episode-length", type=int, default=100,
                    help="max steps per rollout before counting it a failure")
     p.add_argument("--policy", default="random",
@@ -474,7 +474,7 @@ def main(argv=None) -> int:
                     # That turned a policy that merely stops into an apparent
                     # harness error (measured: every rollout aborted at step
                     # 18). Below the threshold the step is skipped and counted
-                    # as idle, so stalling becomes a number we report instead
+                    # as idle, so stalling becomes a reported number instead
                     # of a crash that hides it.
                     if is_model and _below_deadband(obs, action,
                                                     args.deadband_m,

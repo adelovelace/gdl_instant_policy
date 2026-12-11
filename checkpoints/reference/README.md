@@ -1,9 +1,9 @@
 # Reference checkpoint (authors' released weights)
 
 `model.pt` here is the **authors'** pre-trained Instant Policy checkpoint, not
-one of ours. Our own training checkpoints go in `checkpoints/` alongside this
-directory; keeping them separate is what makes "reference policy vs. our
-reimplementation" unambiguous in the report.
+one produced by this project. The training checkpoints written here go in
+`checkpoints/` alongside this directory; keeping them separate is what keeps
+"reference policy vs. reimplementation" unambiguous.
 
 | | |
 |---|---|
@@ -41,7 +41,7 @@ ln ../../instant_policy/checkpoints/model.pt checkpoints/reference/model.pt
 `GraphDiffusion.load_from_checkpoint` unpickles this file, which runs upstream
 code at load time. Unavoidable when evaluating someone's released policy and
 normal for published checkpoints, but **load it inside the container, not on the
-host.** Verify it is at least the file we expect first:
+host.** Verify it is at least the expected file first:
 
 ```sh
 shasum -a 256 checkpoints/reference/model.pt

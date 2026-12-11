@@ -8,7 +8,7 @@ scene-node features from an occupancy network trained separately and then
 frozen. Those weights are not released - the repo ships only a compiled
 `instant_policy.so` - so there is nothing to load. This encoder is trained end
 to end with the rest of the model instead. It is the one architectural
-difference we cannot avoid, and it belongs in the report: a frozen
+difference that cannot be avoided, and it is stated plainly: a frozen
 occupancy-pretrained encoder carries geometric priors that an end-to-end
 encoder has to learn from the training set.
 """

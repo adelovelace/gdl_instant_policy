@@ -36,8 +36,8 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 # tried and ABANDONED: it is ~50k small files, so the copy is bound by per-file
 # NFS latency, not bandwidth, and had not finished after 25 minutes. The
 # dataset, by contrast, is one 76 MB file and stages in 1 s.
-# For a multi-hour job a 180 s one-off import is negligible, so we simply pay
-# it. Optimising it would need a single-file image (squashfs/tar) built once.
+# For a multi-hour job a 180 s one-off import is negligible, so it is simply
+# paid. Optimising it would need a single-file image (squashfs/tar) built once.
 t0=$(date +%s)
 ta=$t0
 source "$HOME/ip-env/bin/activate"

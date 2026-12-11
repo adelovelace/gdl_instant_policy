@@ -2,7 +2,8 @@
 
     ./docker/run.sh python3 scripts/demo_attention.py --out figures
 
-This is the paper's Figure 5 visualisation applied to our weights: every
+This is the paper's Figure 5 visualisation applied to the weights trained
+here: every
 `ctx` / `hist` edge drawn between the nodes it connects, coloured by its
 attention weight. Each subgraph is shown the way the paper shows it - the
 scene nodes in green, the six gripper keypoints in blue - because that is

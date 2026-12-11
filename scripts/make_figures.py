@@ -1,4 +1,4 @@
-"""Regenerate the report/deck figures from the measurements they describe.
+"""Regenerate the figures from the measurements they describe.
 
     ./docker/run.sh python3 scripts/make_figures.py --out figures
     ./docker/run.sh python3 scripts/make_figures.py --figures 2 3   # no model

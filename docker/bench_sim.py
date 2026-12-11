@@ -54,7 +54,7 @@ def main() -> int:
         task.reset()
         reset_times.append(time.time() - t)
 
-    # Zero velocity: we are timing physics + rendering, not trying to succeed,
+    # Zero velocity: this times physics + rendering, not task success,
     # and a still arm keeps every step's cost comparable.
     action = np.zeros(env.action_shape, dtype=np.float64)
     step_times = []

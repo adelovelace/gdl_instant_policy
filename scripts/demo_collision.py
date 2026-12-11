@@ -40,7 +40,7 @@ from datagen.trajectory import (collision_aware_trajectory,  # noqa: E402
                                 sample_free_endpoints, vanilla_trajectory)
 
 # The project palette, so the demo reads as part of the same system as the
-# report figures and the deck.
+# other figures.
 INK = "#11182A"
 BLUE = "#2F6FED"
 ORANGE = "#E8833A"

@@ -1,8 +1,8 @@
 """Procedural scenes for pseudo-demonstration generation.
 
 **Deviation from the paper, stated plainly.** The authors build pseudo-
-demonstrations around meshes from a large object dataset. We have no such
-dataset here, so scenes are assembled from trimesh primitives (boxes,
+demonstrations around meshes from a large object dataset. No such dataset was
+available here, so scenes are assembled from trimesh primitives (boxes,
 cylinders, spheres) with randomised size, pose and clutter. That trades object
 realism for full control over geometry - which is what Extension B needs
 anyway, since a collision checker is only as meaningful as the collision

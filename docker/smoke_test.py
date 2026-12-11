@@ -14,7 +14,7 @@ _T0 = time.time()
 
 def log(msg: str) -> None:
     """Timestamped progress: emulation is slow, so knowing where the time goes
-    is what tells us whether a full evaluation run is feasible here."""
+    is what shows whether a full evaluation run is feasible here."""
     print(f"[{time.time() - _T0:7.1f}s] {msg}", flush=True)
 
 

@@ -51,7 +51,7 @@ export DISPLAY=":${DISPLAY_NUM}"
 
 # There is a real display now, so let Qt use it: QT_QPA_PLATFORM=offscreen
 # suppresses the GL context CoppeliaSim's vision sensors render into, which
-# would hand us empty point clouds.
+# would otherwise yield empty point clouds.
 unset QT_QPA_PLATFORM
 
 exec "$@"

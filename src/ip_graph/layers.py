@@ -95,7 +95,7 @@ class HeteroTransformerStack(nn.Module):
                 something rather than merely existing.
             drop_edge_types: relations to remove at inference. Ablating an
                 edge type on a trained model and watching performance fall is
-                how we demonstrate the graph structure is load-bearing,
+                how the graph structure is shown to be load-bearing,
                 without training another model.
         """
         # Only pass edge types that are actually present and non-empty:
@@ -112,8 +112,8 @@ class HeteroTransformerStack(nn.Module):
                 out = conv(x_dict, present, edge_attr_dict=attrs)
             else:
                 # HeteroConv hides the per-relation attention, so when
-                # capturing we drive each TransformerConv directly and sum
-                # their outputs per destination node type - which is exactly
+                # capturing, each TransformerConv is driven directly and its
+                # outputs summed per destination node type - which is exactly
                 # what HeteroConv(aggr="sum") does.
                 out = {}
                 for et, ei in present.items():

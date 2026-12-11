@@ -18,4 +18,4 @@ def sample_to_cond_demo(
     that waypoint's end-effector frame. `deploy.py` asserts
     `len(result['obs']) == num_waypoints`, so the count is exact, not a maximum.
     """
-    raise NotImplementedError("roadmap Day 2")
+    raise NotImplementedError("not implemented: deployment path only")

@@ -5,7 +5,7 @@
 # Python 3.10 here, 3.8 in the evaluation container. That mismatch is fine
 # *provided* checkpoints are saved as plain state_dicts rather than pickled
 # module objects: a state_dict is portable across Python versions, a pickled
-# LightningModule is not. See ROADMAP.md.
+# LightningModule is not. See configs/README.md.
 name: ip-train
 channels:
   - conda-forge
