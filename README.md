@@ -33,13 +33,13 @@ proper end-to-end control of the entire configuration space of the robot arm.
 Finally, for tasks requiring high precision, extremely low tolerance, or rich
 contact dynamics, precision is lacking.
 
-## What we built
+## What this project adds
 
-Therefore, we focused on two main components, the third and the fifth points,
-addressing key limitations of the original paper. Since the authors ship no
-training code, the method itself had to be reimplemented first, in PyTorch
-Geometric and from the paper's appendices, which is what the rest of this
-repository contains.
+Therefore, this project focuses on two main components, the third and the
+fifth points, addressing key limitations of the original paper. Since the
+authors ship no training code, the method itself had to be reimplemented first,
+in PyTorch Geometric and from the paper's appendices, which is what the rest of
+this repository contains.
 
 The first extension adds a **history subgraph**, in order to overcome the
 Markovian bottleneck noted by the authors. The single current observation is
@@ -86,9 +86,9 @@ a 21-slide talk in source form with speaker notes, and [figures/](figures/),
 five generated figures covering the architecture, the two result panels, the
 collision demonstration and the attention graph, in SVG and PNG.
 
-## What we found
+## What the experiments showed
 
-Our two headline results disagree with each other, and this repository is
+The two headline results disagree with each other, and this repository is
 organised around that disagreement rather than around the flattering half of it.
 
 On **held-out validation**, the history subgraph works, and works clearly: it
@@ -106,11 +106,11 @@ exactly the same weights, raises validation loss by a factor of 11, from 0.0778
 to 0.8452, which shows that the temporal pathway is genuinely load-bearing.
 Removing the demonstration `ctx` edges, by contrast, *improves* every variant,
 from 0.0778 to 0.0689. In other words the model had learned to use the history
-we gave it and learned to ignore the demonstrations, which is precisely the
+it was given and learned to ignore the demonstrations, which is precisely the
 opposite of in-context learning.
 
-The reason turns out not to be the training budget, and this is the finding we
-would most want a reader to take away. Demonstration waypoints are encoded
+The reason turns out not to be the training budget, and this is the single most
+important finding reported here. Demonstration waypoints are encoded
 without their pose, so all of them place their six gripper keypoints on the
 canonical frame, and consequently every `ctx` edge carries the same endpoints and
 the same relative-position attribute. The gripper node features, being an
@@ -126,22 +126,22 @@ not. The four checks behind these statements are in
 `tests/test_context_capacity.py`, written so that threading the pose through
 makes those tests fail rather than leaving a stale claim in place.
 
-This is a defect in our implementation rather than a property of Instant Policy,
-and repairing it would require retraining all four variants. That last point is
-measured and not merely assumed: `scripts/probe_demo_pose.py` threads the pose
-through at inference time and shows that the channel does open, the spread
-across a demonstration's waypoints going from exactly 0 to 0.41 m, while
-validation loss nevertheless gets worse, by 11.8% relative to the
-demonstration's own first pose and by 10.6% relative to the query's current
-pose, over 60 batches. Both reference frames agree, so the conclusion does not
-rest on that choice.
+This is a defect in the implementation presented here rather than a property
+of Instant Policy, and repairing it would require retraining all four
+variants. That last point is measured and not merely assumed:
+`scripts/probe_demo_pose.py` threads the pose through at inference time and
+shows that the channel does open, the spread across a demonstration's
+waypoints going from exactly 0 to 0.41 m, while validation loss nevertheless
+gets worse, by 11.8% relative to the demonstration's own first pose and by
+10.6% relative to the query's current pose, over 60 batches. Both reference
+frames agree, so the conclusion does not rest on that choice.
 
 Finally, one earlier claim from this analysis is withdrawn rather than repeated,
 because it bears on how the other numbers should be read. At 16 validation
 batches the ablation produced a clean split, with the `H=1` variants appearing to
 predict motion better without demonstrations and the `H=4` variants worse, and
 at 160 batches every sign reversed. That intermediate result was sampling noise.
-The ablation differences we do quote are one to two orders of magnitude larger
+The ablation differences quoted above are one to two orders of magnitude larger
 than that variation, and the attention statistics are direct measurements rather
 than differences of noisy means.
 
@@ -208,7 +208,7 @@ tasks × 25 rollouts.
 ### Why evaluation is paired, and what it costs to get wrong
 
 RLBench's demonstration planner samples from an RNG that `numpy`'s global seed
-does not reach. Collecting twice from the same seed gave us demonstrations of
+does not reach. Collecting twice from the same seed produced demonstrations of
 103 and then 64 frames, with final gripper poses 1.2 m apart. Had demonstrations
 been collected per variant, each variant would have been scored on what is
 effectively a different task, and no difference between them would have meant
@@ -225,7 +225,7 @@ invalidates any comparison against the released weights.
 
 Generated and large artifacts are gitignored, specifically `data/` at 76 MB per
 dataset variant, `runs/` holding evaluation summaries, consoles and the
-demonstration cache, `checkpoints/` holding our trained weights, and `wandb/`.
+demonstration cache, `checkpoints/` holding the trained weights, and `wandb/`.
 All of them are reproducible from the commands above. The provenance that cannot
 be regenerated is versioned instead, for which see
 [checkpoints/reference/README.md](checkpoints/reference/README.md).
@@ -246,6 +246,6 @@ There are two pinned environments, both on the **same** `torch==2.4.0`, because
 checkpoints cross between them: training on CentOS 7 under Python 3.10 with CUDA
 12.1, and evaluation in the container on Ubuntu 20.04 under Python 3.8, which is
 what PyRep and CoppeliaSim 4.1 require and which in turn caps torch at 2.4.x.
-Our checkpoints are plain `state_dict` plus config, so they load with
-`weights_only=True` and cross that boundary safely. Details are in
+The checkpoints produced here are plain `state_dict` plus config, so they
+load with `weights_only=True` and cross that boundary safely. Details are in
 [configs/README.md](configs/README.md).
